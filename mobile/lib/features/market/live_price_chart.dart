@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -8,6 +9,8 @@ import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_windows/webview_windows.dart' as win_wv;
 
 import '../../core/network/api_client.dart';
+import '../../core/network/token_store.dart';
+import '../../data/websocket_helper/websocket_helper.dart';
 import '../../domain/models.dart';
 import 'market_quotes_providers.dart';
 
@@ -109,6 +112,9 @@ class _LivePriceChartState extends ConsumerState<LivePriceChart> {
   win_wv.WebviewController? _winController;
   bool _ready = false;
   bool _failed = false;
+  bool _disposed = false;
+  Timer? _pingTimer;
+  dynamic _tickSocket;
 
   @override
   void initState() {
@@ -147,6 +153,7 @@ class _LivePriceChartState extends ConsumerState<LivePriceChart> {
           _winController = controller;
           _ready = true;
         });
+        unawaited(_listenTicks());
       } else if (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS) {
         final controller = WebViewController()
@@ -156,6 +163,7 @@ class _LivePriceChartState extends ConsumerState<LivePriceChart> {
           _controller = controller;
           _ready = true;
         });
+        unawaited(_listenTicks());
       } else {
         _fail();
       }
@@ -171,6 +179,59 @@ class _LivePriceChartState extends ConsumerState<LivePriceChart> {
     widget.onFailed?.call();
   }
 
+  /// Per-second ticks from our server (/market/ticks/stream). The quote
+  /// stream listener in build() stays as a slower backup.
+  Future<void> _listenTicks() async {
+    final ticker = widget.ticker.trim().toUpperCase();
+    while (!_disposed && !_failed) {
+      try {
+        final token = await ref.read(tokenStoreProvider).readAccessToken();
+        if (token == null || token.isEmpty) return;
+        final rawBase = ref.read(apiClientProvider).dio.options.baseUrl;
+        final scheme = rawBase.startsWith('https') ? 'wss' : 'ws';
+        final hostAndPath = rawBase.replaceFirst(RegExp(r'^https?://'), '');
+        final uri = Uri.parse(
+          '$scheme://$hostAndPath/market/ticks/stream'
+          '?token=${Uri.encodeQueryComponent(token)}&tickers=$ticker',
+        );
+        final socket = await connectWebSocketUri(
+          uri,
+          timeout: const Duration(seconds: 8),
+        );
+        _tickSocket = socket;
+        _pingTimer?.cancel();
+        _pingTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+          try {
+            socket?.add('ping');
+          } catch (_) {}
+        });
+        await for (final message in (socket as Stream<dynamic>)) {
+          if (message is! String || message == 'pong') continue;
+          final decoded = jsonDecode(message);
+          if (decoded is! Map<String, dynamic>) continue;
+          for (final item in (decoded['items'] as List? ?? const [])) {
+            if (item is Map &&
+                item['ticker'] == ticker &&
+                item['price'] is num) {
+              _push(
+                (item['price'] as num).toDouble(),
+                (item['volume'] as num?)?.toDouble(),
+              );
+            }
+          }
+        }
+      } catch (_) {
+        // Fall through to the reconnect delay.
+      } finally {
+        _pingTimer?.cancel();
+        try {
+          await _tickSocket?.close();
+        } catch (_) {}
+      }
+      await Future<void>.delayed(const Duration(seconds: 5));
+    }
+  }
+
   void _push(double price, double? volume) {
     final seconds = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final js = 'window.sahmiTick && window.sahmiTick($price, $seconds, ${volume ?? 0});';
@@ -183,6 +244,11 @@ class _LivePriceChartState extends ConsumerState<LivePriceChart> {
 
   @override
   void dispose() {
+    _disposed = true;
+    _pingTimer?.cancel();
+    try {
+      _tickSocket?.close();
+    } catch (_) {}
     _winController?.dispose();
     super.dispose();
   }

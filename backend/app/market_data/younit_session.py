@@ -80,8 +80,8 @@ def install() -> bool:
             self._force_login = False
             if d.get("cooldown_until", 0) > now:
                 raise A.AuthError(
-                    "Token request skipped: cooling down after HTTP 429 for %d more seconds."
-                    % int(d["cooldown_until"] - now),
+                    "Token request skipped: cooling down after HTTP 429 for "
+                    f"{int(d['cooldown_until'] - now)} more seconds.",
                     status_code=429,
                 )
             try:
