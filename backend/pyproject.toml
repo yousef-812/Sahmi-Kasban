@@ -34,7 +34,7 @@ dependencies = [
 [project.optional-dependencies]
 # Only needed when LIVE_PRICE_SOURCE=younit (live prices from Younit).
 younit = [
-  "younit-sdk @ git+https://github.com/efg-hermes-younit/younit-python.git@master",
+  "younit-sdk @ https://github.com/efg-hermes-younit/younit-python/archive/8d1cbe39aa70ef1bf08c11c2b5ec9871f7be0bd2.zip",
   "lightstreamer-client-lib>=2.0",
 ]
 dev = [
