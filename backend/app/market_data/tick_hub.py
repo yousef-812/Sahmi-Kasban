@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -77,6 +78,14 @@ class TickHub:
         self._dirty: dict[str, Tick] = {}
         self._subscriptions: set[TickSubscription] = set()
         self._task: asyncio.Task[None] | None = None
+        self._external_at: float = 0.0
+
+    def mark_external(self) -> None:
+        """Record that the primary (Younit) source just delivered data."""
+        self._external_at = time.monotonic()
+
+    def external_fresh(self, max_age: float = 30.0) -> bool:
+        return self._external_at > 0 and time.monotonic() - self._external_at <= max_age
 
     @property
     def subscriber_count(self) -> int:

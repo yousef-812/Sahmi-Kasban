@@ -151,7 +151,9 @@ class QuoteBroadcaster:
                                 break
 
                     self._last_quotes_map = new_map
-                    get_tick_hub().publish_quotes(snapshot.items)
+                    hub = get_tick_hub()
+                    if not hub.external_fresh():  # Younit primary, TradingView fallback
+                        hub.publish_quotes(snapshot.items)
 
                     if has_subscribers and has_changes:
                         await self.broadcast_snapshot(snapshot)

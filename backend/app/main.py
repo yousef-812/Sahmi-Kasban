@@ -21,7 +21,9 @@ from app.jobs.weekly_grants import run_weekly_grant_scheduler
 from app.legal_pages import router as legal_router
 from app.market_data.broadcaster import get_quote_broadcaster
 from app.market_data.catalog import ensure_market_instrument_catalog
+from app.market_data.tick_hub import get_tick_hub
 from app.market_data.tradingview import close_shared_connector
+from app.market_data.younit_ticks import build_tick_source
 from app.middleware.request_context import RequestContextMiddleware
 from app.middleware.security_headers import SecurityHeadersMiddleware
 from app.services.community import delete_ended_pinned_discussions
@@ -71,6 +73,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     ai_retry_task: asyncio.Task[None] | None = None
     news_crawler_task: asyncio.Task[None] | None = None
     broadcaster = get_quote_broadcaster()
+    tick_source = None
     if settings.app_env is not Environment.TEST:
         warmup_task = asyncio.create_task(_warm_market_instrument_catalog())
         cleanup_task = asyncio.create_task(_cleanup_ended_pinned_discussions())
@@ -78,9 +81,14 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         weekly_grant_task = asyncio.create_task(run_weekly_grant_scheduler())
         news_crawler_task = asyncio.create_task(run_news_crawler_scheduler())
         await broadcaster.start()
+        tick_source = build_tick_source(settings, get_tick_hub())
+        if tick_source is not None:
+            tick_source.start()
         if ai_provider_is_configured():
             ai_retry_task = asyncio.create_task(_community_ai_retry_scheduler())
     yield
+    if tick_source is not None:
+        tick_source.stop()
     await broadcaster.stop()
     # إغلاق موصّل TradingView المشترك حتى لا يترك اتصالاً مفتوحاً عند الإيقاف.
     await close_shared_connector()

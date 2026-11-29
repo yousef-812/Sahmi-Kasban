@@ -89,6 +89,7 @@ class Settings(BaseSettings):
     younit_live_enabled: bool = False
     # Separate Younit credentials for Sahmi (never the trading bot's key).
     # Read from env / Fly secrets only; never logged or committed.
+    younit_trading_id: str | None = None
     younit_api_key: SecretStr | None = None
     younit_api_secret: SecretStr | None = None
     live_tick_flush_seconds: float = 1.0
