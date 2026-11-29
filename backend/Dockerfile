@@ -15,7 +15,8 @@ COPY backend/reusable_data_fetcher.py ./backend/reusable_data_fetcher.py
 COPY backend/app ./backend/app
 COPY backend/alembic ./backend/alembic
 COPY backend/alembic.ini ./backend/alembic.ini
-RUN pip install ./backend && python -c "import reusable_data_fetcher" \
+RUN pip install "./backend[younit]" && python -c "import reusable_data_fetcher" \
+    && python -c "import younit, lightstreamer.client" \
     && addgroup --system sahmi \
     && adduser --system --ingroup sahmi --home /home/sahmi sahmi \
     && chown -R sahmi:sahmi /workspace /home/sahmi

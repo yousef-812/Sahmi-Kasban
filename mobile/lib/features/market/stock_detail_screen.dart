@@ -25,6 +25,7 @@ import '../signals/signals_providers.dart';
 import '../volume_profile/volume_profile_card.dart';
 import '../volume_profile/volume_profile_providers.dart';
 import 'indicators_card.dart';
+import 'live_price_chart.dart';
 import 'market_quotes_providers.dart';
 import 'stock_fundamentals_card.dart';
 import 'stock_fundamentals_providers.dart';
@@ -258,7 +259,11 @@ class _DetailContent extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 8),
-        TradingViewWidget(symbol: ticker, hideSideToolbar: hideSideToolbar),
+        StockChartPanel(
+          ticker: ticker,
+          tradingViewBuilder: (_) =>
+              TradingViewWidget(symbol: ticker, hideSideToolbar: hideSideToolbar),
+        ),
         const SizedBox(height: 12),
         _StockSignatureSection(ticker: ticker),
         const SizedBox(height: 12),

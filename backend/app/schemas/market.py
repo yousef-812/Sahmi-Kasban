@@ -215,6 +215,21 @@ class SessionReplayResponse(BaseModel):
     candles: list[SessionReplayCandle]
 
 
+class ChartCandle(BaseModel):
+    time: int  # unix seconds (UTC)
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float = 0
+
+
+class ChartCandlesResponse(BaseModel):
+    ticker: str
+    interval: str
+    candles: list[ChartCandle]
+
+
 class StockFlowResponse(BaseModel):
     """ضغط الشراء/البيع المقدّر من OHLCV (CLV×الحجم) — تقدير لا أوامر فعلية."""
 

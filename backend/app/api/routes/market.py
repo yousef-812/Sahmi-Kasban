@@ -7,6 +7,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSock
 from sahmi_kasban.ai import SahmiAIService
 
 from app.api.dependencies import CurrentUser, DatabaseSession
+from app.core.admin import is_admin_email
+from app.core.config import get_settings
 from app.core.security import InvalidAccessTokenError, decode_access_token
 from app.db.session import SessionLocal
 from app.market_data.broadcaster import get_analysis_broadcaster, get_quote_broadcaster
@@ -23,6 +25,7 @@ from app.market_data.order_flow import (
 )
 from app.market_data.provider import get_market_data_provider
 from app.market_data.quotes import fetch_market_quotes, fetch_single_quote
+from app.market_data.tick_hub import get_tick_hub
 from app.market_data.top_of_book import get_top_of_book
 from app.market_data.types import (
     MarketDataProvider,
@@ -32,6 +35,8 @@ from app.market_data.types import (
 from app.models import User
 from app.schemas.global_market import GlobalMarketResponse
 from app.schemas.market import (
+    ChartCandle,
+    ChartCandlesResponse,
     MarketBreadthResponse,
     MarketIndicesResponse,
     MarketInstrumentListResponse,
@@ -438,6 +443,135 @@ async def get_session_replay(
         interval=normalized_interval,
         candles=candles,
     )
+
+
+def live_chart_allowed(user: User) -> bool:
+    """Live chart beta: admins only unless LIVE_CHART_BETA_ALL is true."""
+    return get_settings().live_chart_beta_all or is_admin_email(user.email)
+
+
+@router.get("/market/live-chart/access")
+async def get_live_chart_access(current_user: CurrentUser) -> dict[str, bool]:
+    return {"enabled": live_chart_allowed(current_user)}
+
+
+@router.get("/market/candles/{ticker}", response_model=ChartCandlesResponse)
+async def get_chart_candles(
+    db: DatabaseSession,
+    current_user: CurrentUser,
+    provider: MarketProvider,
+    ticker: str,
+    interval: str = Query(default="1d"),
+) -> ChartCandlesResponse:
+    """Historical candles for the in-app live chart (Lightweight Charts)."""
+    if not live_chart_allowed(current_user):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="الميزة غير متاحة بعد.")
+    from datetime import UTC, datetime
+
+    periods = {"1d": "1y", "30m": "1mo", "15m": "1mo", "5m": "5d", "1m": "5d"}
+    normalized_interval = interval.strip().lower()
+    if normalized_interval not in periods:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="الفاصل الزمني غير مدعوم. استخدم 1d أو 30m أو 15m أو 5m أو 1m.",
+        )
+    normalized_ticker = normalize_egx_ticker(ticker)
+    if not await market_instrument_exists(db, normalized_ticker):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="رمز السهم غير موجود في سوق EGX المدعوم.",
+        )
+    try:
+        series = await provider.get_history(
+            normalized_ticker,
+            period=periods[normalized_interval],
+            interval=normalized_interval,
+        )
+    except (MarketDataUnavailableError, UnknownTickerError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="بيانات الشارت غير متاحة مؤقتًا. أعد المحاولة بعد قليل.",
+        ) from exc
+    candles: dict[int, ChartCandle] = {}
+    for raw in series.candles:
+        try:
+            ts = datetime.fromisoformat(str(raw.get("timestamp")))
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=UTC)
+            seconds = int(ts.timestamp())
+            candles[seconds] = ChartCandle(
+                time=seconds,
+                open=float(raw["open"]),
+                high=float(raw["high"]),
+                low=float(raw["low"]),
+                close=float(raw["close"]),
+                volume=float(raw.get("volume", 0) or 0),
+            )
+        except (ValueError, TypeError, KeyError):
+            continue
+    return ChartCandlesResponse(
+        ticker=normalized_ticker,
+        interval=normalized_interval,
+        candles=[candles[key] for key in sorted(candles)],
+    )
+
+
+@router.websocket("/market/ticks/stream")
+async def stream_market_ticks(
+    websocket: WebSocket,
+    token: str | None = Query(default=None),
+    tickers: str | None = Query(default=None, max_length=2000),
+) -> None:
+    """Per-symbol price deltas (coalesced, at most 1/sec per symbol)."""
+    if not token:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+    try:
+        payload = decode_access_token(token)
+        user_id = UUID(payload["sub"])
+        token_version = int(payload["ver"])
+        with SessionLocal() as db:
+            user = db.get(User, user_id)
+            if (
+                user is None
+                or user.status != "active"
+                or user.auth_version != token_version
+                or not live_chart_allowed(user)
+            ):
+                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                return
+    except (InvalidAccessTokenError, ValueError, TypeError, KeyError):
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+
+    wanted = [t for t in (tickers or "").split(",") if t.strip()][:50]
+    hub = get_tick_hub()
+    await websocket.accept()
+    sub = hub.subscribe(wanted or None)
+    try:
+        initial = [t for t in hub.latest() if not sub.tickers or t.ticker in sub.tickers]
+        if initial:
+            await websocket.send_json({"type": "ticks", "items": [t.to_dict() for t in initial]})
+
+        async def _pump() -> None:
+            while True:
+                batch = await sub.queue.get()
+                await websocket.send_json({"type": "ticks", "items": [t.to_dict() for t in batch]})
+
+        pump = asyncio.create_task(_pump())
+        try:
+            while True:
+                data = await websocket.receive_text()
+                if data == "ping":
+                    await websocket.send_text("pong")
+        finally:
+            pump.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await pump
+    except (WebSocketDisconnect, Exception):
+        pass
+    finally:
+        hub.unsubscribe(sub)
 
 
 @router.websocket("/market/quotes/stream")
