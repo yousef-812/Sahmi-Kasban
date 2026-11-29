@@ -4,7 +4,7 @@ from datetime import time as datetime_time
 from enum import StrEnum
 from functools import lru_cache
 
-from pydantic import model_validator
+from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -82,6 +82,16 @@ class Settings(BaseSettings):
     market_instrument_catalog_max_symbols: int = 1_000
 
     market_quotes_refresh_seconds: float = 5.0
+    # Live price source for the tick hub. "tradingview" is the default; "younit"
+    # is only honoured when younit_live_enabled is true (OFF until Younit's
+    # redistribution terms are cleared and a key is configured).
+    live_price_source: str = "tradingview"
+    younit_live_enabled: bool = False
+    # Separate Younit credentials for Sahmi (never the trading bot's key).
+    # Read from env / Fly secrets only; never logged or committed.
+    younit_api_key: SecretStr | None = None
+    younit_api_secret: SecretStr | None = None
+    live_tick_flush_seconds: float = 1.0
     egx_session_open_time: str = "10:00"
     egx_session_close_time: str = "14:30"
     egx_session_reset_before_minutes: int = 30
@@ -200,6 +210,12 @@ class Settings(BaseSettings):
             raise ValueError("MARKET_INSTRUMENT_CATALOG_MAX_SYMBOLS must be 100..5000")
         if not 5 <= self.market_quotes_refresh_seconds <= 600:
             raise ValueError("MARKET_QUOTES_REFRESH_SECONDS must be 5..600")
+        if self.live_price_source not in {"tradingview", "younit"}:
+            raise ValueError("LIVE_PRICE_SOURCE must be tradingview or younit")
+        if self.live_price_source == "younit" and not self.younit_live_enabled:
+            raise ValueError("LIVE_PRICE_SOURCE=younit requires YOUNIT_LIVE_ENABLED=true")
+        if not 0.2 <= self.live_tick_flush_seconds <= 10:
+            raise ValueError("LIVE_TICK_FLUSH_SECONDS must be 0.2..10")
         if not 0 <= self.egx_session_reset_before_minutes <= 240:
             raise ValueError("EGX_SESSION_RESET_BEFORE_MINUTES must be 0..240")
         for session_time in (self.egx_session_open_time, self.egx_session_close_time):

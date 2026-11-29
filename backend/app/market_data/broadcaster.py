@@ -12,6 +12,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from app.core.config import get_settings
 from app.db.session import SessionLocal
 from app.market_data.quotes import MarketQuote, MarketQuotesSnapshot, fetch_market_quotes
+from app.market_data.tick_hub import get_tick_hub
 from app.models.signals import Alert, Signal, SignalEvent
 
 logger = logging.getLogger(__name__)
@@ -106,11 +107,13 @@ class QuoteBroadcaster:
         if self._running:
             return
         self._running = True
+        get_tick_hub().start(get_settings().live_tick_flush_seconds)
         self._task = asyncio.create_task(self._run_loop())
         logger.info("QuoteBroadcaster background loop started")
 
     async def stop(self) -> None:
         self._running = False
+        await get_tick_hub().stop()
         if self._task is not None:
             self._task.cancel()
             try:
@@ -148,6 +151,7 @@ class QuoteBroadcaster:
                                 break
 
                     self._last_quotes_map = new_map
+                    get_tick_hub().publish_quotes(snapshot.items)
 
                     if has_subscribers and has_changes:
                         await self.broadcast_snapshot(snapshot)
