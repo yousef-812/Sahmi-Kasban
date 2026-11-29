@@ -100,3 +100,21 @@ def test_build_tick_source_default_is_none_and_needs_key() -> None:
         younit_api_secret="s",
     )
     assert build_tick_source(keyed, hub) is not None
+
+
+def test_live_chart_gate_admin_only_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from app.api.routes.market import live_chart_allowed
+    from app.core.config import get_settings
+
+    monkeypatch.setenv("ADMIN_EMAILS", "boss@example.com")
+    get_settings.cache_clear()
+    try:
+        assert live_chart_allowed(SimpleNamespace(email="Boss@example.com"))
+        assert not live_chart_allowed(SimpleNamespace(email="user@example.com"))
+        monkeypatch.setenv("LIVE_CHART_BETA_ALL", "true")
+        get_settings.cache_clear()
+        assert live_chart_allowed(SimpleNamespace(email="user@example.com"))
+    finally:
+        get_settings.cache_clear()

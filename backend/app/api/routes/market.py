@@ -7,6 +7,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSock
 from sahmi_kasban.ai import SahmiAIService
 
 from app.api.dependencies import CurrentUser, DatabaseSession
+from app.core.admin import is_admin_email
+from app.core.config import get_settings
 from app.core.security import InvalidAccessTokenError, decode_access_token
 from app.db.session import SessionLocal
 from app.market_data.broadcaster import get_analysis_broadcaster, get_quote_broadcaster
@@ -443,6 +445,16 @@ async def get_session_replay(
     )
 
 
+def live_chart_allowed(user: User) -> bool:
+    """Live chart beta: admins only unless LIVE_CHART_BETA_ALL is true."""
+    return get_settings().live_chart_beta_all or is_admin_email(user.email)
+
+
+@router.get("/market/live-chart/access")
+async def get_live_chart_access(current_user: CurrentUser) -> dict[str, bool]:
+    return {"enabled": live_chart_allowed(current_user)}
+
+
 @router.get("/market/candles/{ticker}", response_model=ChartCandlesResponse)
 async def get_chart_candles(
     db: DatabaseSession,
@@ -452,6 +464,8 @@ async def get_chart_candles(
     interval: str = Query(default="1d"),
 ) -> ChartCandlesResponse:
     """Historical candles for the in-app live chart (Lightweight Charts)."""
+    if not live_chart_allowed(current_user):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="الميزة غير متاحة بعد.")
     from datetime import UTC, datetime
 
     periods = {"1d": "1y", "30m": "1mo", "15m": "1mo", "5m": "5d", "1m": "5d"}
@@ -518,7 +532,12 @@ async def stream_market_ticks(
         token_version = int(payload["ver"])
         with SessionLocal() as db:
             user = db.get(User, user_id)
-            if user is None or user.status != "active" or user.auth_version != token_version:
+            if (
+                user is None
+                or user.status != "active"
+                or user.auth_version != token_version
+                or not live_chart_allowed(user)
+            ):
                 await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
                 return
     except (InvalidAccessTokenError, ValueError, TypeError, KeyError):

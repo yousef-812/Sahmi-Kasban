@@ -15,7 +15,7 @@ import 'market_quotes_providers.dart';
 /// default (and the backup); the live chart is an opt-in switch that draws
 /// candles from our own backend and moves the last candle with the live price
 /// stream the app already receives.
-class StockChartPanel extends StatefulWidget {
+class StockChartPanel extends ConsumerStatefulWidget {
   const StockChartPanel({
     super.key,
     required this.ticker,
@@ -26,18 +26,40 @@ class StockChartPanel extends StatefulWidget {
   final WidgetBuilder tradingViewBuilder;
 
   @override
-  State<StockChartPanel> createState() => _StockChartPanelState();
+  ConsumerState<StockChartPanel> createState() => _StockChartPanelState();
 }
 
-class _StockChartPanelState extends State<StockChartPanel> {
+class _StockChartPanelState extends ConsumerState<StockChartPanel> {
   bool _live = false;
+  bool _enabled = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _checkAccess();
+  }
+
+  /// The live chart is a beta: the server says whether this account has it.
+  Future<void> _checkAccess() async {
+    try {
+      final response = await ref
+          .read(apiClientProvider)
+          .dio
+          .get<Map<String, dynamic>>('/market/live-chart/access');
+      final enabled = response.data?['enabled'] == true;
+      if (mounted && enabled) setState(() => _enabled = true);
+    } on Object catch (_) {
+      // Stay on TradingView.
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
+        if (_enabled)
+          Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: SegmentedButton<bool>(
             segments: const [
@@ -48,8 +70,8 @@ class _StockChartPanelState extends State<StockChartPanel> {
             onSelectionChanged: (value) => setState(() => _live = value.first),
           ),
         ),
-        const SizedBox(height: 8),
-        if (_live)
+        if (_enabled) const SizedBox(height: 8),
+        if (_live && _enabled)
           LivePriceChart(
             ticker: widget.ticker,
             onFailed: () {
