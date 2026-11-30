@@ -20,12 +20,17 @@ BaseOptions _apiOptions(String baseUrl) {
 class ApiClient {
   ApiClient({
     required String baseUrl,
+    String? fallbackBaseUrl,
     required TokenStore tokenStore,
     Dio? dio,
     Dio? refreshDio,
   }) : _tokenStore = tokenStore,
        _dio = dio ?? Dio(_apiOptions(baseUrl)),
-       _refreshDio = refreshDio ?? Dio(_apiOptions(baseUrl)) {
+       _refreshDio = refreshDio ?? Dio(_apiOptions(baseUrl)),
+       _fallbackApiBaseUrl =
+           (fallbackBaseUrl == null || fallbackBaseUrl.trim().isEmpty)
+           ? null
+           : '${fallbackBaseUrl.trim()}/api/v1' {
     _dio.interceptors.add(
       InterceptorsWrapper(onRequest: _onRequest, onError: _onError),
     );
@@ -34,9 +39,21 @@ class ApiClient {
   final TokenStore _tokenStore;
   final Dio _dio;
   final Dio _refreshDio;
+  final String? _fallbackApiBaseUrl;
   Future<String?>? _refreshFuture;
 
   Dio get dio => _dio;
+
+  /// API base URLs (with the /api/v1 suffix) in failover order: primary
+  /// first, then the configured fallback. WebSocket clients rotate through
+  /// these when a connection drops.
+  List<String> get candidateApiBaseUrls {
+    final fallback = _fallbackApiBaseUrl;
+    return <String>[
+      _dio.options.baseUrl,
+      if (fallback != null) fallback,
+    ];
+  }
 
   Future<void> _onRequest(
     RequestOptions options,
@@ -64,6 +81,17 @@ class ApiClient {
         request.extra['retried'] != true &&
         !request.path.endsWith('/auth/refresh');
     if (!shouldRefresh) {
+      if (_shouldRetryOnFallback(error)) {
+        request.extra['fallback_tried'] = true;
+        request.baseUrl = _fallbackApiBaseUrl!;
+        try {
+          final response = await _dio.fetch<Object?>(request);
+          handler.resolve(response);
+        } on DioException catch (retryError) {
+          handler.next(retryError);
+        }
+        return;
+      }
       handler.next(error);
       return;
     }
@@ -82,6 +110,43 @@ class ApiClient {
     } on DioException catch (retryError) {
       handler.next(retryError);
     }
+  }
+
+  /// True when the request may be retried once against the fallback origin.
+  ///
+  /// Failures before the server could process the request (connect errors,
+  /// connect timeouts, TLS failures) are safe to retry for any method.
+  /// Timeouts after sending and 5xx responses are only retried for reads, so
+  /// a retried POST can never double-submit.
+  bool _shouldRetryOnFallback(DioException error) {
+    final fallback = _fallbackApiBaseUrl;
+    if (fallback == null) {
+      return false;
+    }
+    final request = error.requestOptions;
+    if (request.extra['fallback_tried'] == true) {
+      return false;
+    }
+    if (request.baseUrl != _dio.options.baseUrl) {
+      return false;
+    }
+    final response = error.response;
+    if (response == null) {
+      return switch (error.type) {
+        DioExceptionType.connectionError ||
+        DioExceptionType.connectionTimeout ||
+        DioExceptionType.badCertificate => true,
+        _ => _isReadMethod(request.method),
+      };
+    }
+    final status = response.statusCode ?? 0;
+    return status >= 500 && _isReadMethod(request.method);
+  }
+
+  static bool _isReadMethod(String method) {
+    return const <String>{'GET', 'HEAD', 'OPTIONS'}.contains(
+      method.toUpperCase(),
+    );
   }
 
   Future<String?> _refreshAccessToken() {
@@ -207,5 +272,9 @@ class ApiClient {
 final apiClientProvider = Provider<ApiClient>((ref) {
   final config = ref.watch(appConfigProvider);
   final tokenStore = ref.watch(tokenStoreProvider);
-  return ApiClient(baseUrl: config.apiBaseUrl, tokenStore: tokenStore);
+  return ApiClient(
+    baseUrl: config.apiBaseUrl,
+    fallbackBaseUrl: config.apiFallbackUrlOrNull,
+    tokenStore: tokenStore,
+  );
 });
