@@ -579,7 +579,10 @@ async def stream_market_quotes(
     websocket: WebSocket,
     token: str | None = Query(default=None),
 ) -> None:
-    # Authenticate token if present or query parameter
+    # Authenticate token if present or query parameter. Anonymous access is
+    # allowed, but only authenticated connections drive the live refresh
+    # cadence (see QuoteBroadcaster._should_force_refresh).
+    authenticated = False
     if token:
         try:
             payload = decode_access_token(token)
@@ -590,12 +593,13 @@ async def stream_market_quotes(
                 if user is None or user.status != "active" or user.auth_version != token_version:
                     await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
                     return
+            authenticated = True
         except (InvalidAccessTokenError, ValueError, TypeError, KeyError):
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
 
     broadcaster = get_quote_broadcaster()
-    await broadcaster.connect(websocket)
+    await broadcaster.connect(websocket, authenticated=authenticated)
     try:
         while True:
             # Keep alive and receive any client-side ping
