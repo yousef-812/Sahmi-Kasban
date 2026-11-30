@@ -121,3 +121,28 @@ class TestYounitBackoff:
         assert younit_ticks.BACKOFF_RECONNECT[0] >= 30
         assert younit_ticks.BACKOFF_RECONNECT[-1] == 300
         assert younit_ticks.BACKOFF_429[0] >= 60
+
+
+class TestSnapshotSerialization:
+    def test_closed_market_snapshot_is_json_serializable(self):
+        import json
+        from datetime import UTC, datetime
+
+        from app.market_data.broadcaster import _snapshot_to_dict
+        from app.market_data.quotes import MarketQuote, MarketQuotesSnapshot
+
+        opens = datetime(2026, 12, 1, 7, 0, tzinfo=UTC)
+        quote = MarketQuote(
+            ticker="COMI", description="CIB", exchange="EGX", sector=None,
+            current_price=1.0, open_price=1.0, previous_close=1.0,
+            session_high=1.0, session_low=1.0, change=0.0, change_percent=0.0,
+            volume=1.0, week52_high=None, week52_low=None, market_open=False,
+            session_change_percent=None, session_date=None, next_session_open=opens,
+        )
+        snap = MarketQuotesSnapshot(
+            source="x", generated_at=opens, market_open=False,
+            next_session_open=opens, items=[quote],
+        )
+        payload = _snapshot_to_dict(snap)
+        json.dumps(payload, allow_nan=False)  # what Starlette send_json does
+        assert payload["items"][0]["next_session_open"] == opens.isoformat()
