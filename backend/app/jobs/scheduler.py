@@ -36,6 +36,23 @@ def _poll_seconds() -> int:
     return min(max(value, 30), 3600)
 
 
+def _boot_delay_seconds() -> int:
+    """Grace period before the scheduler's first pass.
+
+    Every job in the loop is an idempotent catch-up, so running it one minute
+    after boot instead of immediately changes nothing users see - and it keeps
+    the boot-time scanner refresh + daily scans from piling onto the Younit
+    stream startup, the catalog warm-up and uvicorn startup (the memory spike
+    that OOM-killed the 512MB machine).
+    """
+    raw = os.getenv("DAILY_SCAN_BOOT_DELAY_SECONDS", "45").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 45
+    return min(max(value, 0), 600)
+
+
 async def _run_scanner_refresh_if_due() -> None:
     """Refresh scanner snapshots at most every ``scanner_refresh_minutes``."""
     global _scanner_last_started
@@ -69,7 +86,14 @@ async def run_daily_scan_scheduler() -> None:
         return
 
     interval = _poll_seconds()
-    logger.info("Daily EGX scan scheduler started with a %ss poll", interval)
+    boot_delay = _boot_delay_seconds()
+    logger.info(
+        "Daily EGX scan scheduler started with a %ss poll (first pass in %ss)",
+        interval,
+        boot_delay,
+    )
+    if boot_delay > 0:
+        await asyncio.sleep(boot_delay)
     while True:
         try:
             inv_result = await run_investment_report_scan()
