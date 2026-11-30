@@ -36,6 +36,10 @@ FIELDS = [
     "m_Change",
     "m_PercentChange",
 ]
+# Every connect attempt performs a full gateway login, so reconnects must
+# back off hard: a crash-loop at a fixed short interval hammers the shared
+# gateway with logins and gets the server IP firewall-blocked.
+BACKOFF_RECONNECT = (30, 60, 120, 300)
 BACKOFF_429 = (60, 120, 300)
 
 
@@ -170,7 +174,8 @@ class YounitTickSource:
                 fails += 1
                 text = str(exc).lower()
                 rate_limited = "429" in text or "too many" in text
-                self._stop.wait(BACKOFF_429[min(fails - 1, 2)] if rate_limited else 15)
+                ladder = BACKOFF_429 if rate_limited else BACKOFF_RECONNECT
+                self._stop.wait(ladder[min(fails - 1, len(ladder) - 1)])
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():

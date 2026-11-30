@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -21,6 +22,10 @@ ANALYSIS_EVENT_SIGNAL_UPDATED = "signal.updated"
 ANALYSIS_EVENT_ALERT_CREATED = "alert.created"
 ANALYSIS_STREAM_HEARTBEAT_SECONDS = 20.0
 ANALYSIS_STREAM_QUEUE_MAXSIZE = 64
+
+# Prices do not move while the market is closed, so a connected audience is
+# no reason to poll TradingView at the live cadence.
+CLOSED_MARKET_REFRESH_SECONDS = 120.0
 
 
 def _quote_to_dict(quote: MarketQuote) -> dict[str, Any]:
@@ -43,20 +48,24 @@ class QuoteBroadcaster:
 
     def __init__(self) -> None:
         self._active_connections: set[WebSocket] = set()
+        self._authenticated_connections: set[WebSocket] = set()
         self._lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
         self._running = False
         self._last_snapshot: MarketQuotesSnapshot | None = None
         self._last_quotes_map: dict[str, MarketQuote] = {}
+        self._last_forced_refresh_at: float = 0.0
 
     @property
     def connection_count(self) -> int:
         return len(self._active_connections)
 
-    async def connect(self, websocket: WebSocket) -> None:
+    async def connect(self, websocket: WebSocket, *, authenticated: bool = False) -> None:
         await websocket.accept()
         async with self._lock:
             self._active_connections.add(websocket)
+            if authenticated:
+                self._authenticated_connections.add(websocket)
             logger.info("WebSocket client connected. Active connections: %s", len(self._active_connections))
 
         # Send immediate cached snapshot if available
@@ -79,6 +88,7 @@ class QuoteBroadcaster:
     async def disconnect(self, websocket: WebSocket) -> None:
         async with self._lock:
             self._active_connections.discard(websocket)
+            self._authenticated_connections.discard(websocket)
             logger.info(
                 "WebSocket client disconnected. Active connections: %s", len(self._active_connections)
             )
@@ -102,6 +112,7 @@ class QuoteBroadcaster:
             async with self._lock:
                 for ws in dead_connections:
                     self._active_connections.discard(ws)
+                    self._authenticated_connections.discard(ws)
 
     async def start(self) -> None:
         if self._running:
@@ -123,6 +134,26 @@ class QuoteBroadcaster:
             self._task = None
         logger.info("QuoteBroadcaster background loop stopped")
 
+    def _should_force_refresh(self, *, has_subscribers: bool, market_open: bool) -> bool:
+        """Only authenticated clients drive the live refresh cadence.
+
+        Anonymous audiences always read the shared cache, and while the market
+        is closed every audience is capped at one forced fetch per
+        ``CLOSED_MARKET_REFRESH_SECONDS`` because prices cannot move.
+        """
+        if not has_subscribers:
+            return False
+        if not market_open:
+            now = time.monotonic()
+            if now - self._last_forced_refresh_at < CLOSED_MARKET_REFRESH_SECONDS:
+                return False
+            self._last_forced_refresh_at = now
+            return True
+        if not self._authenticated_connections:
+            return False
+        self._last_forced_refresh_at = time.monotonic()
+        return True
+
     async def _run_loop(self) -> None:
         settings = get_settings()
         poll_interval = max(3.0, settings.market_quotes_refresh_seconds)
@@ -130,8 +161,13 @@ class QuoteBroadcaster:
         while self._running:
             try:
                 has_subscribers = len(self._active_connections) > 0
+                market_open = self._last_snapshot.market_open if self._last_snapshot else True
+                force_refresh = self._should_force_refresh(
+                    has_subscribers=has_subscribers,
+                    market_open=market_open,
+                )
                 with SessionLocal() as db:
-                    snapshot = await fetch_market_quotes(db, force_refresh=has_subscribers)
+                    snapshot = await fetch_market_quotes(db, force_refresh=force_refresh)
                     self._last_snapshot = snapshot
 
                     new_map = {q.ticker: q for q in snapshot.items}
@@ -158,7 +194,9 @@ class QuoteBroadcaster:
                     if has_subscribers and has_changes:
                         await self.broadcast_snapshot(snapshot)
 
-                if not snapshot.market_open and not has_subscribers:
+                if not snapshot.market_open:
+                    # Closed market: prices cannot move, so there is nothing to
+                    # push; idle slowly regardless of the audience.
                     await asyncio.sleep(30.0)
                 else:
                     await asyncio.sleep(poll_interval)

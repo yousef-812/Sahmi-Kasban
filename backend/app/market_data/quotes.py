@@ -679,14 +679,28 @@ async def _bg_refresh_quotes() -> None:
         _quotes_bg_busy = False
 
 
+# When the market is closed prices cannot move, so the shared snapshot stays
+# "fresh" far longer: without this every REST/WS consumer past the 5-second
+# open-market TTL kept a background TradingView fetch running all night.
+CLOSED_MARKET_CACHE_SECONDS = 300.0
+
+
+def _fresh_ttl_seconds(settings, *, market_open: bool) -> float:
+    if market_open:
+        return settings.market_quotes_refresh_seconds
+    return max(settings.market_quotes_refresh_seconds, CLOSED_MARKET_CACHE_SECONDS)
+
+
 async def fetch_market_quotes(db: Session, *, force_refresh: bool = False) -> MarketQuotesSnapshot:
     global _quotes_cache_at, _quotes_cache
 
     settings = get_settings()
     now = datetime.now(UTC)
+    session = _session_state(now)
+    fresh_ttl = timedelta(seconds=_fresh_ttl_seconds(settings, market_open=session.market_open))
     if not force_refresh and _quotes_cache is not None and _quotes_cache_at is not None:
         cache_age = now - _quotes_cache_at
-        if cache_age < timedelta(seconds=settings.market_quotes_refresh_seconds):
+        if cache_age < fresh_ttl:
             return _quotes_cache
         if cache_age < timedelta(minutes=30):
             asyncio.create_task(_bg_refresh_quotes())
@@ -698,7 +712,7 @@ async def fetch_market_quotes(db: Session, *, force_refresh: bool = False) -> Ma
             not force_refresh
             and _quotes_cache is not None
             and _quotes_cache_at is not None
-            and now - _quotes_cache_at < timedelta(seconds=settings.market_quotes_refresh_seconds)
+            and now - _quotes_cache_at < fresh_ttl
         ):
             return _quotes_cache
 
