@@ -413,12 +413,14 @@ class BackendRepository {
     }
 
     // 2. Connect to WebSocket stream for real-time live price push
+    var wsAttempt = 0;
     while (true) {
       dynamic socket;
       Timer? pingTimer;
       try {
         final token = await _tokenStore.readAccessToken();
-        final rawBase = _apiClient.dio.options.baseUrl;
+        final candidates = _apiClient.candidateApiBaseUrls;
+        final rawBase = candidates[wsAttempt % candidates.length];
         final wsScheme = rawBase.startsWith('https') ? 'wss' : 'ws';
         final hostAndPath = rawBase.replaceFirst(RegExp(r'^https?://'), '');
         final urlBuffer = StringBuffer(
@@ -460,6 +462,7 @@ class BackendRepository {
           yield fallback;
         } catch (_) {}
       } finally {
+        wsAttempt += 1;
         pingTimer?.cancel();
         try {
           await socket?.close();

@@ -183,11 +183,13 @@ class _LivePriceChartState extends ConsumerState<LivePriceChart> {
   /// stream listener in build() stays as a slower backup.
   Future<void> _listenTicks() async {
     final ticker = widget.ticker.trim().toUpperCase();
+    var wsAttempt = 0;
     while (!_disposed && !_failed) {
       try {
         final token = await ref.read(tokenStoreProvider).readAccessToken();
         if (token == null || token.isEmpty) return;
-        final rawBase = ref.read(apiClientProvider).dio.options.baseUrl;
+        final candidates = ref.read(apiClientProvider).candidateApiBaseUrls;
+        final rawBase = candidates[wsAttempt % candidates.length];
         final scheme = rawBase.startsWith('https') ? 'wss' : 'ws';
         final hostAndPath = rawBase.replaceFirst(RegExp(r'^https?://'), '');
         final uri = Uri.parse(
@@ -223,6 +225,7 @@ class _LivePriceChartState extends ConsumerState<LivePriceChart> {
       } catch (_) {
         // Fall through to the reconnect delay.
       } finally {
+        wsAttempt += 1;
         _pingTimer?.cancel();
         try {
           await _tickSocket?.close();

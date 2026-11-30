@@ -81,7 +81,8 @@ jobs:
         run: |
           set -Eeuo pipefail
           defines=(
-            "--dart-define=API_BASE_URL=https://sahmi-kasban.fly.dev"
+            "--dart-define=API_BASE_URL=https://sahmi-kasban.bdaey.com"
+            "--dart-define=API_FALLBACK_URL=https://sahmi-kasban.fly.dev"
             "--dart-define=DEMO_MODE=false"
             "--dart-define=APP_ENV=production"
             "--dart-define=RELEASE_PLATFORM=android"

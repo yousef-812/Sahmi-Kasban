@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 class AppConfig {
   const AppConfig({
     required this.apiBaseUrl,
+    this.apiFallbackUrl = '',
     required this.admobAndroidBannerId,
     required this.admobIosBannerId,
     required this.admobAndroidNativeId,
@@ -20,6 +21,10 @@ class AppConfig {
   static const String googleTestPublisherId = '3940256099942544';
 
   final String apiBaseUrl;
+
+  /// Optional secondary API origin used when the primary cannot be reached
+  /// (connection failure) or answers 5xx on a read. Empty disables failover.
+  final String apiFallbackUrl;
   final String admobAndroidBannerId;
   final String admobIosBannerId;
   final String admobAndroidNativeId;
@@ -35,6 +40,12 @@ class AppConfig {
 
   bool get isProduction => appEnvironment.trim().toLowerCase() == 'production';
 
+  /// Trimmed fallback origin, or null when failover is disabled.
+  String? get apiFallbackUrlOrNull {
+    final trimmed = apiFallbackUrl.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
   void validateForRuntime() {
     if (!isProduction) {
       return;
@@ -44,6 +55,17 @@ class AppConfig {
       throw StateError(
         'Production builds require an absolute HTTPS API_BASE_URL.',
       );
+    }
+    final fallbackUrl = apiFallbackUrlOrNull;
+    if (fallbackUrl != null) {
+      final fallbackUri = Uri.tryParse(fallbackUrl);
+      if (fallbackUri == null ||
+          fallbackUri.scheme != 'https' ||
+          fallbackUri.host.isEmpty) {
+        throw StateError(
+          'Production builds require an absolute HTTPS API_FALLBACK_URL when set.',
+        );
+      }
     }
 
     final normalizedPlatform = releasePlatform.trim().toLowerCase();
@@ -79,6 +101,10 @@ class AppConfig {
     const configuredUrl = String.fromEnvironment(
       'API_BASE_URL',
       defaultValue: 'http://10.0.2.2:8000',
+    );
+    const configuredFallbackUrl = String.fromEnvironment(
+      'API_FALLBACK_URL',
+      defaultValue: '',
     );
     const environment = String.fromEnvironment(
       'APP_ENV',
@@ -130,6 +156,7 @@ class AppConfig {
     );
     const config = AppConfig(
       apiBaseUrl: configuredUrl,
+      apiFallbackUrl: configuredFallbackUrl,
       admobAndroidBannerId: androidBannerId,
       admobIosBannerId: iosBannerId,
       admobAndroidNativeId: androidNativeId,

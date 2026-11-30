@@ -132,5 +132,64 @@ void main() {
       expect(authorization, isNull);
       verifyNever(tokenStore.readAccessToken);
     });
+
+    test(
+      'GET falls back to the fallback origin after a connection error',
+      () async {
+        final tokenStore = _MockTokenStore();
+        when(tokenStore.readAccessToken).thenAnswer((_) async => null);
+        final mainDio = Dio(BaseOptions(baseUrl: 'https://primary.test/api/v1'));
+        final seenBaseUrls = <String>[];
+        mainDio.httpClientAdapter = _CallbackAdapter((options) async {
+          seenBaseUrls.add(options.baseUrl);
+          if (options.baseUrl.startsWith('https://primary.test')) {
+            throw DioException(
+              requestOptions: options,
+              type: DioExceptionType.connectionError,
+              error: 'connection refused',
+            );
+          }
+          return _jsonBody(<String, dynamic>{'ok': true}, 200);
+        });
+
+        final client = ApiClient(
+          baseUrl: 'https://primary.test',
+          fallbackBaseUrl: 'https://fallback.test',
+          tokenStore: tokenStore,
+          dio: mainDio,
+        );
+        final response = await client.dio.get<Map<String, dynamic>>('/quotes');
+
+        expect(response.data?['ok'], isTrue);
+        expect(seenBaseUrls, <String>[
+          'https://primary.test/api/v1',
+          'https://fallback.test/api/v1',
+        ]);
+      },
+    );
+
+    test('POST is not retried on the fallback after a server 5xx', () async {
+      final tokenStore = _MockTokenStore();
+      when(tokenStore.readAccessToken).thenAnswer((_) async => null);
+      final mainDio = Dio(BaseOptions(baseUrl: 'https://primary.test/api/v1'));
+      var calls = 0;
+      mainDio.httpClientAdapter = _CallbackAdapter((options) async {
+        calls += 1;
+        return _jsonBody(<String, dynamic>{'detail': 'boom'}, 500);
+      });
+
+      final client = ApiClient(
+        baseUrl: 'https://primary.test',
+        fallbackBaseUrl: 'https://fallback.test',
+        tokenStore: tokenStore,
+        dio: mainDio,
+      );
+
+      await expectLater(
+        client.dio.post<Map<String, dynamic>>('/posts', data: const {}),
+        throwsA(isA<DioException>()),
+      );
+      expect(calls, 1);
+    });
   });
 }
