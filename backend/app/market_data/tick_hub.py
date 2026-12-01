@@ -79,6 +79,7 @@ class TickHub:
         self._subscriptions: set[TickSubscription] = set()
         self._task: asyncio.Task[None] | None = None
         self._external_at: float = 0.0
+        self._user_sockets: dict[str, int] = {}
 
     def mark_external(self) -> None:
         """Record that the primary (Younit) source just delivered data."""
@@ -139,6 +140,22 @@ class TickHub:
         for sub in list(self._subscriptions):
             sub.offer(batch)
         return len(batch)
+
+    def try_acquire_socket(self, user_key: str, *, per_user: int, total: int) -> bool:
+        """Reserve a socket slot; False when the per-user or global cap is hit."""
+        if sum(self._user_sockets.values()) >= total:
+            return False
+        if self._user_sockets.get(user_key, 0) >= per_user:
+            return False
+        self._user_sockets[user_key] = self._user_sockets.get(user_key, 0) + 1
+        return True
+
+    def release_socket(self, user_key: str) -> None:
+        left = self._user_sockets.get(user_key, 0) - 1
+        if left > 0:
+            self._user_sockets[user_key] = left
+        else:
+            self._user_sockets.pop(user_key, None)
 
     def subscribe(self, tickers: Iterable[str] | None = None) -> TickSubscription:
         wanted = frozenset(t.strip().upper() for t in tickers if t.strip()) if tickers else None
