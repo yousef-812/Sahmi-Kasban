@@ -98,6 +98,10 @@ class Settings(BaseSettings):
     live_ws_max_per_user: int = 3
     # Live chart beta: admins (ADMIN_EMAILS) only, unless this is true.
     live_chart_beta_all: bool = False
+    # Paid live prices: when true (and beta_all is true) non-admins need a daily
+    # coin pass. Default off so deploying this changes nothing.
+    live_chart_paid: bool = False
+    live_pass_cost_points: int = 100  # 1 coin per Cairo day
     egx_session_open_time: str = "10:00"
     egx_session_close_time: str = "14:30"
     egx_session_reset_before_minutes: int = 30

@@ -3,6 +3,7 @@ from contextlib import suppress
 from typing import Annotated
 from uuid import UUID
 
+from sqlalchemy.orm import Session
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
 from sahmi_kasban.ai import SahmiAIService
 
@@ -66,6 +67,7 @@ from app.schemas.order_flow import (
     WhaleDetectionResponse,
 )
 from app.schemas.sentiment import SymbolSentimentResponse
+from app.services.live_pass import buy_live_pass, has_live_pass
 from app.services.market_breadth import compute_market_breadth
 from app.services.market_status import market_status
 from app.services.sentiment import compute_symbol_sentiment
@@ -445,14 +447,49 @@ async def get_session_replay(
     )
 
 
-def live_chart_allowed(user: User) -> bool:
-    """Live chart beta: admins only unless LIVE_CHART_BETA_ALL is true."""
-    return get_settings().live_chart_beta_all or is_admin_email(user.email)
+def live_chart_allowed(user: User, db: Session | None = None) -> bool:
+    """Live chart: admins always; others need BETA_ALL, plus a day pass when paid."""
+    if is_admin_email(user.email):
+        return True
+    settings = get_settings()
+    if not settings.live_chart_beta_all:
+        return False
+    if not settings.live_chart_paid:
+        return True
+    if db is None:
+        return False
+    return has_live_pass(db, user)
 
 
 @router.get("/market/live-chart/access")
-async def get_live_chart_access(current_user: CurrentUser) -> dict[str, bool]:
-    return {"enabled": live_chart_allowed(current_user)}
+async def get_live_chart_access(current_user: CurrentUser, db: DatabaseSession) -> dict[str, object]:
+    settings = get_settings()
+    admin = is_admin_email(current_user.email)
+    paid = settings.live_chart_paid and not admin
+    return {
+        "enabled": live_chart_allowed(current_user, db),
+        "paid": paid,
+        "cost_coins": points_to_coins(settings.live_pass_cost_points) if paid else "0.00",
+        "visible": admin or settings.live_chart_beta_all,
+    }
+
+
+@router.post("/market/live-chart/pass")
+async def buy_live_chart_pass(current_user: CurrentUser, db: DatabaseSession) -> dict[str, object]:
+    """Spend coins for today's live prices (idempotent per Cairo day)."""
+    settings = get_settings()
+    if not (settings.live_chart_paid and settings.live_chart_beta_all):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="الميزة غير متاحة.")
+    try:
+        entry = buy_live_pass(db, current_user)
+        db.commit()
+    except InsufficientBalanceError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail="الرصيد لا يكفي لتفعيل الأسعار اللحظية اليوم.",
+        ) from exc
+    return {"enabled": True, "day": entry.reference_id}
 
 
 @router.get("/market/candles/{ticker}", response_model=ChartCandlesResponse)
@@ -464,7 +501,7 @@ async def get_chart_candles(
     interval: str = Query(default="1d"),
 ) -> ChartCandlesResponse:
     """Historical candles for the in-app live chart (Lightweight Charts)."""
-    if not live_chart_allowed(current_user):
+    if not live_chart_allowed(current_user, db):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="الميزة غير متاحة بعد.")
     from datetime import UTC, datetime
 
@@ -536,7 +573,7 @@ async def stream_market_ticks(
                 user is None
                 or user.status != "active"
                 or user.auth_version != token_version
-                or not live_chart_allowed(user)
+                or not live_chart_allowed(user, db)
             ):
                 await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
                 return
