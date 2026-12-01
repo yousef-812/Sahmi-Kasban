@@ -29,7 +29,13 @@ CLOSED_MARKET_REFRESH_SECONDS = 120.0
 
 
 def _quote_to_dict(quote: MarketQuote) -> dict[str, Any]:
-    return quote.to_dict()
+    data = quote.to_dict()
+    # WebSocket frames are plain JSON: datetimes (set while the market is
+    # closed) would make send_json raise and silently drop the client.
+    for key, value in data.items():
+        if isinstance(value, datetime):
+            data[key] = value.isoformat()
+    return data
 
 
 def _snapshot_to_dict(snapshot: MarketQuotesSnapshot) -> dict[str, Any]:
