@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: #101418; color: #d1d4dc; font: 13px sans-serif; }
+  #chart { width: 100%; height: 100%; }
+  #msg { padding: 16px; }
+</style>
+</head>
+<body>
+<div id="chart"></div>
+<!-- The library is NOT in the repo (TradingView licence). Drop its "charting_library"
+     folder into mobile/assets/chart/tv/ (see README.md). -->
+<script src="charting_library/charting_library.standalone.js" onerror="window.__tvMissing=true"></script>
+<script src="datafeed.js"></script>
+<script>
+  // Flutter calls sahmiStart(ticker, theme, locale) once the page has loaded.
+  function post(msg) {
+    if (window.SahmiBridge) window.SahmiBridge.postMessage(msg);
+  }
+  window.sahmiStart = function (tickerIn, themeIn, locale) {
+    var ticker = String(tickerIn || 'COMI').toUpperCase();
+    var theme = themeIn === 'light' ? 'light' : 'dark';
+    if (window.__tvMissing || !window.TradingView) {
+      document.getElementById('chart').innerHTML = '<div id="msg">TradingView library not installed.</div>';
+      post(JSON.stringify({ id: 0, type: 'library_missing' }));
+      return;
+    }
+    var df = SahmiDatafeed.createDatafeed({ post: post });
+    window.sahmiBridgeReply = df.reply;
+    window.sahmiTick = df.tick;
+    window.sahmiWidget = new TradingView.widget({
+      container: 'chart',
+      library_path: 'charting_library/',
+      datafeed: df.feed,
+      symbol: 'EGX:' + ticker,
+      interval: '1D',
+      locale: locale || 'ar',
+      timezone: 'Africa/Cairo',
+      theme: theme,
+      autosize: true,
+      fullscreen: false,
+      disabled_features: ['header_symbol_search', 'header_compare', 'use_localstorage_for_settings'],
+      enabled_features: ['study_templates'],
+      overrides: { 'paneProperties.background': theme === 'dark' ? '#101418' : '#ffffff' }
+    });
+    window.sahmiWidget.onChartReady(function () { post(JSON.stringify({ id: 0, type: 'ready' })); });
+  };
+</script>
+</body>
+</html>
