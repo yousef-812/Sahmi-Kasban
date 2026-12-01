@@ -200,3 +200,16 @@ def test_live_chart_gate_admin_only_by_default(monkeypatch: pytest.MonkeyPatch) 
         assert live_chart_allowed(SimpleNamespace(email="user@example.com"))
     finally:
         get_settings.cache_clear()
+
+
+def test_socket_caps_per_user_and_total() -> None:
+    from app.market_data.tick_hub import TickHub
+
+    hub = TickHub()
+    assert hub.try_acquire_socket("a", per_user=2, total=3)
+    assert hub.try_acquire_socket("a", per_user=2, total=3)
+    assert not hub.try_acquire_socket("a", per_user=2, total=3)
+    assert hub.try_acquire_socket("b", per_user=2, total=3)
+    assert not hub.try_acquire_socket("c", per_user=2, total=3)
+    hub.release_socket("a")
+    assert hub.try_acquire_socket("c", per_user=2, total=3)

@@ -546,6 +546,14 @@ async def stream_market_ticks(
 
     wanted = [t for t in (tickers or "").split(",") if t.strip()][:50]
     hub = get_tick_hub()
+    settings = get_settings()
+    if not hub.try_acquire_socket(
+        str(user_id),
+        per_user=settings.live_ws_max_per_user,
+        total=settings.live_ws_max_total,
+    ):
+        await websocket.close(code=status.WS_1013_TRY_AGAIN_LATER)
+        return
     await websocket.accept()
     sub = hub.subscribe(wanted or None)
     try:
@@ -572,6 +580,7 @@ async def stream_market_ticks(
         pass
     finally:
         hub.unsubscribe(sub)
+        hub.release_socket(str(user_id))
 
 
 @router.websocket("/market/quotes/stream")

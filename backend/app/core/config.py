@@ -93,6 +93,9 @@ class Settings(BaseSettings):
     younit_api_key: SecretStr | None = None
     younit_api_secret: SecretStr | None = None
     live_tick_flush_seconds: float = 1.0
+    # Caps for /market/ticks/stream sockets (protects the 1 vCPU machine).
+    live_ws_max_total: int = 400
+    live_ws_max_per_user: int = 3
     # Live chart beta: admins (ADMIN_EMAILS) only, unless this is true.
     live_chart_beta_all: bool = False
     egx_session_open_time: str = "10:00"
