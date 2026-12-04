@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<style>
+  :root { --bg:#101418; --fg:#d1d4dc; --grid:#1f2630; --acc:#2fa87b; --btn:#1a2028; }
+  body.light { --bg:#ffffff; --fg:#222222; --grid:#eceff3; --btn:#eef1f5; }
+  html, body { margin:0; padding:0; height:100%; background:var(--bg); color:var(--fg); font:12px sans-serif; overflow:hidden; }
+  #app { display:flex; flex-direction:column; height:100%; }
+  .bar { display:flex; gap:6px; padding:4px 6px; overflow-x:auto; white-space:nowrap; -webkit-overflow-scrolling:touch; scrollbar-width:none; }
+  .bar::-webkit-scrollbar { display:none; }
+  .bar button { flex:0 0 auto; background:var(--btn); color:var(--fg); border:1px solid var(--grid); border-radius:14px; padding:5px 11px; font:12px sans-serif; }
+  .bar button.on { background:var(--acc); border-color:var(--acc); color:#fff; }
+  .bar .sep { flex:0 0 1px; background:var(--grid); margin:2px 2px; }
+  #chart { flex:1 1 auto; min-height:0; }
+  #attr { position:fixed; left:8px; bottom:3px; font:10px sans-serif; opacity:.5; pointer-events:none; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="bar" id="periods"></div>
+  <div class="bar" id="inds"></div>
+  <div class="bar" id="tools"></div>
+  <div id="chart"></div>
+</div>
+<div id="attr">KLineChart (Apache-2.0)</div>
+<script src="klinecharts.min.js"></script>
+<script>
+(function () {
+  'use strict';
+  var PERIODS = [
+    { label: '1د', api: '1m', type: 'minute', span: 1 },
+    { label: '5د', api: '5m', type: 'minute', span: 5 },
+    { label: '15د', api: '15m', type: 'minute', span: 15 },
+    { label: '30د', api: '30m', type: 'minute', span: 30 },
+    { label: 'يوم', api: '1d', type: 'day', span: 1 }
+  ];
+  var MAIN = [['MA', 'MA'], ['EMA', 'EMA'], ['BOLL', 'بولنجر']];
+  var SUB = [['VOL', 'حجم'], ['RSI', 'RSI'], ['MACD', 'MACD']];
+  var TOOLS = [
+    ['horizontalStraightLine', 'أفقي'], ['straightLine', 'اتجاه'], ['rayLine', 'شعاع'],
+    ['rect', 'مستطيل'], ['fibonacciLine', 'فيبو'], ['parallelStraightLine', 'قناة'], ['verticalStraightLine', 'رأسي']
+  ];
+  var pending = {}, nextId = 1, chart = null, pushBar = null;
+  var state = { ticker: 'COMI', period: PERIODS[4], subPanes: {}, mainOn: {}, last: null };
+
+  function post(o) {
+    var s = JSON.stringify(o);
+    if (window.SahmiBridge) window.SahmiBridge.postMessage(s);
+    else if (window.__sahmiPost) window.__sahmiPost(s);
+  }
+  window.sahmiBridgeReply = function (id, payload) {
+    var p = pending[id]; if (!p) return; delete pending[id];
+    try { var d = typeof payload === 'string' ? JSON.parse(payload) : payload; d && d.error ? p.rej(new Error(d.error)) : p.res(d); }
+    catch (e) { p.rej(e); }
+  };
+  function request(type, params) {
+    return new Promise(function (res, rej) { var id = nextId++; pending[id] = { res: res, rej: rej }; post({ id: id, type: type, params: params }); });
+  }
+  function btn(parent, label, onClick) {
+    var b = document.createElement('button'); b.textContent = label; b.onclick = function () { onClick(b); }; parent.appendChild(b); return b;
+  }
+  function sep(parent) { var s = document.createElement('span'); s.className = 'sep'; parent.appendChild(s); }
+
+  function buildUi() {
+    var pb = document.getElementById('periods');
+    PERIODS.forEach(function (p) {
+      var b = btn(pb, p.label, function () {
+        [].forEach.call(pb.children, function (c) { c.classList.remove('on'); }); b.classList.add('on');
+        state.period = p; state.last = null;
+        chart.setPeriod({ type: p.type, span: p.span });
+      });
+      if (p === state.period) b.classList.add('on');
+    });
+    var ib = document.getElementById('inds');
+    MAIN.forEach(function (m) {
+      btn(ib, m[1], function (b) {
+        if (state.mainOn[m[0]]) { chart.removeIndicator({ name: m[0], paneId: 'candle_pane' }); state.mainOn[m[0]] = false; b.classList.remove('on'); }
+        else { chart.createIndicator({ name: m[0], paneId: 'candle_pane' }, true); state.mainOn[m[0]] = true; b.classList.add('on'); }
+      });
+    });
+    sep(ib);
+    SUB.forEach(function (m) {
+      btn(ib, m[1], function (b) {
+        if (state.subPanes[m[0]]) { chart.removeIndicator({ name: m[0], paneId: state.subPanes[m[0]] }); delete state.subPanes[m[0]]; b.classList.remove('on'); }
+        else { state.subPanes[m[0]] = chart.createIndicator(m[0], false); b.classList.add('on'); }
+      });
+    });
+    var tb = document.getElementById('tools');
+    TOOLS.forEach(function (t) { btn(tb, t[1], function () { chart.createOverlay({ name: t[0], mode: 'weak_magnet' }); }); });
+    sep(tb);
+    btn(tb, 'مسح الرسم', function () { chart.removeOverlay(); });
+  }
+
+  window.sahmiStart = function (ticker, theme) {
+    state.ticker = String(ticker || 'COMI').toUpperCase();
+    var light = theme === 'light';
+    if (light) document.body.classList.add('light');
+    var fg = light ? '#222222' : '#d1d4dc', grid = light ? '#eceff3' : '#1f2630';
+    chart = klinecharts.init('chart', {
+      locale: 'en-US', timezone: 'Africa/Cairo',
+      styles: {
+        grid: { horizontal: { color: grid }, vertical: { color: grid } },
+        candle: { bar: { upColor: '#2fa87b', downColor: '#e0524a', noChangeColor: '#888888',
+          upBorderColor: '#2fa87b', downBorderColor: '#e0524a', upWickColor: '#2fa87b', downWickColor: '#e0524a' } },
+        xAxis: { tickText: { color: fg }, axisLine: { color: grid }, tickLine: { color: grid } },
+        yAxis: { tickText: { color: fg }, axisLine: { color: grid }, tickLine: { color: grid } },
+        separator: { color: grid }
+      }
+    });
+    buildUi();
+    chart.setDataLoader({
+      getBars: function (params) {
+        if (params.type !== 'init') { params.callback([], false); return; }
+        request('candles', { ticker: state.ticker, interval: state.period.api }).then(function (d) {
+          var bars = (d.candles || []).map(function (c) {
+            return { timestamp: c.time * 1000, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume || 0 };
+          }).sort(function (a, b) { return a.timestamp - b.timestamp; });
+          state.last = bars.length ? bars[bars.length - 1] : null;
+          params.callback(bars, false);
+        }, function () { params.callback([], false); });
+      },
+      subscribeBar: function (params) { pushBar = params.callback; },
+      unsubscribeBar: function () { pushBar = null; }
+    });
+    chart.setSymbol({ ticker: state.ticker, pricePrecision: 2, volumePrecision: 0 });
+    chart.setPeriod({ type: state.period.type, span: state.period.span });
+    post({ id: 0, type: 'ready' });
+  };
+
+  // Live price from Flutter: update (or roll) the last bar.
+  window.sahmiTick = function (price, unixSeconds, dayVolume) {
+    if (!pushBar || !(price > 0)) return;
+    var nowMs = (unixSeconds || Date.now() / 1000) * 1000;
+    var step = { minute: 60000, day: 86400000 }[state.period.type] * state.period.span;
+    var b = state.last, nb;
+    if (!b) { nb = { timestamp: Math.floor(nowMs / step) * step, open: price, high: price, low: price, close: price, volume: 0 }; }
+    else if (nowMs >= b.timestamp + step) {
+      nb = { timestamp: b.timestamp + Math.floor((nowMs - b.timestamp) / step) * step, open: price, high: price, low: price, close: price, volume: 0 };
+    } else {
+      nb = { timestamp: b.timestamp, open: b.open, high: Math.max(b.high, price), low: Math.min(b.low, price), close: price, volume: b.volume };
+    }
+    if (state.period.type === 'day' && dayVolume > nb.volume) nb.volume = dayVolume;
+    state.last = nb;
+    pushBar(nb);
+  };
+})();
+</script>
+</body>
+</html>
