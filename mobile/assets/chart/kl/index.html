@@ -40,8 +40,18 @@
   var SUB = [['VOL', 'حجم'], ['RSI', 'RSI'], ['MACD', 'MACD']];
   var TOOLS = [
     ['horizontalStraightLine', 'أفقي'], ['straightLine', 'اتجاه'], ['rayLine', 'شعاع'],
-    ['rect', 'مستطيل'], ['fibonacciLine', 'فيبو'], ['parallelStraightLine', 'قناة'], ['verticalStraightLine', 'رأسي']
+    ['sahmiRect', 'مستطيل'], ['fibonacciLine', 'فيبو'], ['parallelStraightLine', 'قناة'], ['verticalStraightLine', 'رأسي']
   ];
+  klinecharts.registerOverlay({
+    name: 'sahmiRect', totalStep: 3, needDefaultPointFigure: true, needDefaultXAxisFigure: true, needDefaultYAxisFigure: true,
+    createPointFigures: function (p) {
+      var c = p.coordinates;
+      if (c.length < 2) return [];
+      return [{ type: 'rect', attrs: { x: Math.min(c[0].x, c[1].x), y: Math.min(c[0].y, c[1].y),
+        width: Math.abs(c[1].x - c[0].x), height: Math.abs(c[1].y - c[0].y) },
+        styles: { style: 'stroke_fill', color: 'rgba(47,168,123,0.18)', borderColor: '#2fa87b', borderSize: 1 } }];
+    }
+  });
   var pending = {}, nextId = 1, chart = null, pushBar = null;
   var state = { ticker: 'COMI', period: PERIODS[4], subPanes: {}, mainOn: {}, last: null };
 
@@ -58,10 +68,15 @@
   function request(type, params) {
     return new Promise(function (res, rej) { var id = nextId++; pending[id] = { res: res, rej: rej }; post({ id: id, type: type, params: params }); });
   }
-  function btn(parent, label, onClick) {
-    var b = document.createElement('button'); b.textContent = label; b.onclick = function () { onClick(b); }; parent.appendChild(b); return b;
+  function btn(parent, label, onClick, key) {
+    var b = document.createElement('button'); b.textContent = label; if (key) b.dataset.k = key; b.onclick = function () { onClick(b); }; parent.appendChild(b); return b;
   }
   function sep(parent) { var s = document.createElement('span'); s.className = 'sep'; parent.appendChild(s); }
+
+  function toggleDefault(name) {
+    var bs = document.querySelectorAll('#inds button');
+    for (var i = 0; i < bs.length; i++) { if (bs[i].dataset.k === name) { bs[i].click(); return; } }
+  }
 
   function buildUi() {
     var pb = document.getElementById('periods');
@@ -78,14 +93,14 @@
       btn(ib, m[1], function (b) {
         if (state.mainOn[m[0]]) { chart.removeIndicator({ name: m[0], paneId: 'candle_pane' }); state.mainOn[m[0]] = false; b.classList.remove('on'); }
         else { chart.createIndicator({ name: m[0], paneId: 'candle_pane' }, true); state.mainOn[m[0]] = true; b.classList.add('on'); }
-      });
+      }, m[0]);
     });
     sep(ib);
     SUB.forEach(function (m) {
       btn(ib, m[1], function (b) {
         if (state.subPanes[m[0]]) { chart.removeIndicator({ name: m[0], paneId: state.subPanes[m[0]] }); delete state.subPanes[m[0]]; b.classList.remove('on'); }
         else { state.subPanes[m[0]] = chart.createIndicator(m[0], false); b.classList.add('on'); }
-      });
+      }, m[0]);
     });
     var tb = document.getElementById('tools');
     TOOLS.forEach(function (t) { btn(tb, t[1], function () { chart.createOverlay({ name: t[0], mode: 'weak_magnet' }); }); });
@@ -102,13 +117,16 @@
       locale: 'en-US', timezone: 'Africa/Cairo',
       styles: {
         grid: { horizontal: { color: grid }, vertical: { color: grid } },
-        candle: { bar: { upColor: '#2fa87b', downColor: '#e0524a', noChangeColor: '#888888',
-          upBorderColor: '#2fa87b', downBorderColor: '#e0524a', upWickColor: '#2fa87b', downWickColor: '#e0524a' } },
         xAxis: { tickText: { color: fg }, axisLine: { color: grid }, tickLine: { color: grid } },
         yAxis: { tickText: { color: fg }, axisLine: { color: grid }, tickLine: { color: grid } },
-        separator: { color: grid }
+        separator: { color: grid },
+        candle: { tooltip: { text: { size: 10, color: fg } },
+          bar: { upColor: '#2fa87b', downColor: '#e0524a', noChangeColor: '#888888',
+          upBorderColor: '#2fa87b', downBorderColor: '#e0524a', upWickColor: '#2fa87b', downWickColor: '#e0524a' } },
+        indicator: { tooltip: { text: { size: 10 } } }
       }
     });
+    window.sahmiChart = chart;
     buildUi();
     chart.setDataLoader({
       getBars: function (params) {
@@ -126,6 +144,7 @@
     });
     chart.setSymbol({ ticker: state.ticker, pricePrecision: 2, volumePrecision: 0 });
     chart.setPeriod({ type: state.period.type, span: state.period.span });
+    toggleDefault('MA'); toggleDefault('VOL');
     post({ id: 0, type: 'ready' });
   };
 

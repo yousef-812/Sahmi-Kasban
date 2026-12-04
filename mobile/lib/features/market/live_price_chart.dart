@@ -156,9 +156,22 @@ class _LivePriceChartState extends ConsumerState<LivePriceChart> {
         unawaited(_listenTicks());
       } else if (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS) {
+        final dark = isDark;
+        final ticker = jsonEncode(widget.ticker.trim().toUpperCase());
         final controller = WebViewController()
           ..setJavaScriptMode(JavaScriptMode.unrestricted)
-          ..loadHtmlString(html);
+          ..addJavaScriptChannel('SahmiBridge', onMessageReceived: _onBridge)
+          ..setNavigationDelegate(
+            NavigationDelegate(
+              onPageFinished: (_) {
+                _controller?.runJavaScript(
+                  "window.sahmiStart($ticker, '${dark ? 'dark' : 'light'}');",
+                );
+              },
+              onWebResourceError: (_) => _fail(),
+            ),
+          )
+          ..loadFlutterAsset('assets/chart/kl/index.html');
         setState(() {
           _controller = controller;
           _ready = true;
@@ -171,6 +184,41 @@ class _LivePriceChartState extends ConsumerState<LivePriceChart> {
       debugPrint('Live chart failed: $error');
       _fail();
     }
+  }
+
+  /// The chart page asks for candles here (it holds no token and has no
+  /// network of its own).
+  Future<void> _onBridge(JavaScriptMessage message) async {
+    final Map<String, dynamic> msg;
+    try {
+      msg = jsonDecode(message.message) as Map<String, dynamic>;
+    } on Object {
+      return;
+    }
+    final id = msg['id'];
+    if (msg['type'] != 'candles' || id is! int) return;
+    Object payload;
+    try {
+      final params = (msg['params'] as Map).cast<String, dynamic>();
+      final ticker = '${params['ticker']}'.trim().toUpperCase();
+      final response = await ref
+          .read(apiClientProvider)
+          .dio
+          .get<Map<String, dynamic>>(
+            '/market/candles/$ticker',
+            queryParameters: <String, dynamic>{
+              'interval': params['interval'] ?? '1d',
+            },
+          );
+      payload = response.data ?? const <String, dynamic>{'candles': []};
+    } on Object catch (error) {
+      payload = <String, dynamic>{'error': '$error'};
+    }
+    if (!mounted || _disposed) return;
+    final json = jsonEncode(jsonEncode(payload));
+    unawaited(
+      _controller?.runJavaScript('window.sahmiBridgeReply($id, $json);'),
+    );
   }
 
   void _fail() {
