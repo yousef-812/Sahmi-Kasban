@@ -3,7 +3,7 @@ name: Signed Android Release
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, klinechart-slice]
 
 permissions:
   contents: read
