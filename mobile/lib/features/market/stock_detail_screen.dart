@@ -105,10 +105,14 @@ class _StockDetailScreenState extends ConsumerState<StockDetailScreen> {
               ),
               body: SafeArea(
                 child: LayoutBuilder(
-                  builder: (context, constraints) => TradingViewWidget(
-                    symbol: widget.ticker,
-                    height: constraints.maxHeight,
-                    hideSideToolbar: _hideSideToolbar,
+                  builder: (context, constraints) => StockChartPanel(
+                    ticker: widget.ticker,
+                    height: constraints.maxHeight - 48,
+                    tradingViewBuilder: (_) => TradingViewWidget(
+                      symbol: widget.ticker,
+                      height: constraints.maxHeight - 48,
+                      hideSideToolbar: _hideSideToolbar,
+                    ),
                   ),
                 ),
               ),

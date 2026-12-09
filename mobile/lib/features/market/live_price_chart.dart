@@ -23,10 +23,15 @@ class StockChartPanel extends ConsumerStatefulWidget {
     super.key,
     required this.ticker,
     required this.tradingViewBuilder,
+    this.height,
   });
 
   final String ticker;
   final WidgetBuilder tradingViewBuilder;
+
+  /// Chart height; null keeps the default 420 (the TradingView builder brings
+  /// its own height). The fullscreen chart passes the available height.
+  final double? height;
 
   @override
   ConsumerState<StockChartPanel> createState() => _StockChartPanelState();
@@ -79,12 +84,18 @@ class _StockChartPanelState extends ConsumerState<StockChartPanel> {
         if (_live && _enabled)
           LivePriceChart(
             ticker: widget.ticker,
+            height: widget.height ?? 420,
             onFailed: () {
               if (mounted) setState(() => _live = false);
             },
           )
+        else if (widget.height == null)
+          widget.tradingViewBuilder(context)
         else
-          widget.tradingViewBuilder(context),
+          SizedBox(
+            height: widget.height,
+            child: widget.tradingViewBuilder(context),
+          ),
       ],
     );
   }
