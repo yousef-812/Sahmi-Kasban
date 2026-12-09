@@ -14,10 +14,10 @@ import '../../data/websocket_helper/websocket_helper.dart';
 import '../../domain/models.dart';
 import 'market_quotes_providers.dart';
 
-/// Chart panel for the stock detail screen. The TradingView widget stays the
-/// default (and the backup); the live chart is an opt-in switch that draws
-/// candles from our own backend and moves the last candle with the live price
-/// stream the app already receives.
+/// Chart panel for the stock detail screen. Our own chart (KLineChart, fed by
+/// our candles and the live tick stream) is the default; the TradingView widget
+/// is the explicit second option and the fallback when the live chart cannot
+/// start.
 class StockChartPanel extends ConsumerStatefulWidget {
   const StockChartPanel({
     super.key,
@@ -33,7 +33,9 @@ class StockChartPanel extends ConsumerStatefulWidget {
 }
 
 class _StockChartPanelState extends ConsumerState<StockChartPanel> {
-  bool _live = false;
+  // Our own chart is the default; TradingView stays as the explicit option
+  // and as the fallback when the live chart cannot start.
+  bool _live = true;
   bool _enabled = false;
 
   @override
@@ -113,6 +115,8 @@ class _LivePriceChartState extends ConsumerState<LivePriceChart> {
   bool _ready = false;
   bool _failed = false;
   bool _disposed = false;
+  bool _pageReady = false;
+  Timer? _readyTimer;
   Timer? _pingTimer;
   dynamic _tickSocket;
 
@@ -125,26 +129,26 @@ class _LivePriceChartState extends ConsumerState<LivePriceChart> {
   Future<void> _start() async {
     if (kIsWeb) return _fail();
     try {
-      final response = await ref
-          .read(apiClientProvider)
-          .dio
-          .get<Map<String, dynamic>>(
-            '/market/candles/${widget.ticker.trim().toUpperCase()}',
-            queryParameters: const <String, dynamic>{'interval': '1d'},
-          );
-      final candles = (response.data?['candles'] as List?) ?? const [];
-      if (candles.length < 2) return _fail();
-      final script = await rootBundle.loadString(
-        'assets/chart/lightweight-charts.standalone.production.js',
-      );
-      if (!mounted) return;
       final isDark = Theme.of(context).brightness == Brightness.dark;
-      final html = buildLiveChartHtml(
-        script: script,
-        candlesJson: jsonEncode(candles),
-        isDark: isDark,
-      );
       if (defaultTargetPlatform == TargetPlatform.windows) {
+        final response = await ref
+            .read(apiClientProvider)
+            .dio
+            .get<Map<String, dynamic>>(
+              '/market/candles/${widget.ticker.trim().toUpperCase()}',
+              queryParameters: const <String, dynamic>{'interval': '1d'},
+            );
+        final candles = (response.data?['candles'] as List?) ?? const [];
+        if (candles.length < 2) return _fail();
+        final script = await rootBundle.loadString(
+          'assets/chart/lightweight-charts.standalone.production.js',
+        );
+        if (!mounted) return;
+        final html = buildLiveChartHtml(
+          script: script,
+          candlesJson: jsonEncode(candles),
+          isDark: isDark,
+        );
         final controller = win_wv.WebviewController();
         await controller.initialize();
         await controller.loadStringContent(html);
@@ -154,7 +158,9 @@ class _LivePriceChartState extends ConsumerState<LivePriceChart> {
           _ready = true;
         });
         unawaited(_listenTicks());
-      } else if (defaultTargetPlatform == TargetPlatform.android ||
+        return;
+      }
+      if (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS) {
         final dark = isDark;
         final ticker = jsonEncode(widget.ticker.trim().toUpperCase());
@@ -168,7 +174,11 @@ class _LivePriceChartState extends ConsumerState<LivePriceChart> {
                   "window.sahmiStart($ticker, '${dark ? 'dark' : 'light'}');",
                 );
               },
-              onWebResourceError: (_) => _fail(),
+              onWebResourceError: (error) {
+                // Subresource misses (a 404 on an optional file) must not
+                // bounce the panel back to TradingView; only a failed page.
+                if (error.isForMainFrame == true) _fail();
+              },
             ),
           )
           ..loadFlutterAsset('assets/chart/kl/index.html');
@@ -177,13 +187,23 @@ class _LivePriceChartState extends ConsumerState<LivePriceChart> {
           _ready = true;
         });
         unawaited(_listenTicks());
-      } else {
-        _fail();
+        _armReadyWatchdog();
+        return;
       }
+      _fail();
     } on Object catch (error) {
       debugPrint('Live chart failed: $error');
       _fail();
     }
+  }
+
+  /// The page posts {"type":"ready"} once the chart is up. If that never
+  /// arrives the panel falls back to TradingView instead of showing a blank.
+  void _armReadyWatchdog() {
+    _readyTimer?.cancel();
+    _readyTimer = Timer(const Duration(seconds: 20), () {
+      if (!_pageReady) _fail();
+    });
   }
 
   /// The chart page asks for candles here (it holds no token and has no
@@ -193,6 +213,11 @@ class _LivePriceChartState extends ConsumerState<LivePriceChart> {
     try {
       msg = jsonDecode(message.message) as Map<String, dynamic>;
     } on Object {
+      return;
+    }
+    if (msg['type'] == 'ready') {
+      _pageReady = true;
+      _readyTimer?.cancel();
       return;
     }
     final id = msg['id'];
@@ -296,6 +321,7 @@ class _LivePriceChartState extends ConsumerState<LivePriceChart> {
   @override
   void dispose() {
     _disposed = true;
+    _readyTimer?.cancel();
     _pingTimer?.cancel();
     try {
       _tickSocket?.close();

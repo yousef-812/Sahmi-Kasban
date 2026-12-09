@@ -1,0 +1,275 @@
+//@version=6
+// =============================================================================
+// EGX Adaptive Engine (TradingView indicator)
+// Regime detection (ADX + ATR rank + Hurst approx + realized vol + drawdown)
+// -> 5 indicator categories re-weighted per regime -> Score 0-100 -> Buy/Hold/Sell
+// + confidence, ATR/structure stop, targets, S/R, regime background, alerts.
+// Use on daily charts of EGX symbols, e.g. EGX:COMI, EGX:HRHO, EGX:ETEL.
+// Educational tool, not investment advice.
+// =============================================================================
+indicator("EGX Adaptive Engine", shorttitle="EGX-AE", overlay=true, max_labels_count=300, max_lines_count=50)
+
+// ------------------------------- Inputs --------------------------------------
+buyTh       = input.float(62.0, "Buy threshold (score >=)",  minval=50, maxval=90, group="Signals")
+crisisBuyTh = input.float(70.0, "Buy threshold in CRISIS",   minval=50, maxval=95, group="Signals")
+sellTh      = input.float(38.0, "Sell threshold (score <=)", minval=10, maxval=50, group="Signals")
+smoothLen   = input.int(3, "Score smoothing (EMA bars)", minval=1, maxval=10, group="Signals")
+hyst        = input.float(4.0, "Hysteresis (points to exit a signal)", minval=0, maxval=15, group="Signals")
+atrLen      = input.int(14, "ATR length", minval=5, group="Risk")
+showLabels  = input.bool(true, "Show Buy/Sell labels", group="Display")
+showSR      = input.bool(true, "Show swing support/resistance", group="Display")
+showLevels  = input.bool(true, "Show stop/targets lines (last bar)", group="Display")
+showBg      = input.bool(true, "Color background by regime", group="Display")
+showTable   = input.bool(true, "Show info table", group="Display")
+liqFull     = input.float(3000000, "Full-liquidity daily value (EGP)", group="Liquidity")
+
+// ------------------------------- Helpers -------------------------------------
+th(float x) =>
+    y = math.max(-20.0, math.min(20.0, x))
+    e = math.exp(2.0 * y)
+    (e - 1.0) / (e + 1.0)
+
+clip(float x, float lo = -1.0, float hi = 1.0) =>
+    math.max(lo, math.min(hi, x))
+
+contrarian(float x, float lo, float hi) =>
+    clip(-(x - (lo + hi) / 2.0) / ((hi - lo) / 2.0))
+
+// ------------------------------- Indicators ----------------------------------
+atrV   = ta.atr(atrLen)
+sma50  = ta.sma(close, 50)
+sma200 = ta.sma(close, 200)
+ema12  = ta.ema(close, 12)
+ema26  = ta.ema(close, 26)
+wma20  = ta.wma(close, 20)
+
+[diP, diM, adxV] = ta.dmi(14, 14)
+
+// Ichimoku (cloud aligned to today = computed 26 bars ago, no look-ahead)
+tenkan = math.avg(ta.highest(9), ta.lowest(9))
+kijun  = math.avg(ta.highest(26), ta.lowest(26))
+saRaw  = math.avg(tenkan, kijun)
+sbRaw  = math.avg(ta.highest(52), ta.lowest(52))
+spanA  = saRaw[26]
+spanB  = sbRaw[26]
+cloudTop = math.max(spanA, spanB)
+cloudBot = math.min(spanA, spanB)
+
+[stLine, stDir] = ta.supertrend(3.0, 10)
+sarV   = ta.sar(0.02, 0.02, 0.2)
+
+rsiV   = ta.rsi(close, 14)
+[macdL, macdS, macdH] = ta.macd(close, 12, 26, 9)
+rocV   = ta.roc(close, 12)
+stK    = ta.sma(ta.stoch(close, high, low, 14), 3)
+wprV   = ta.wpr(14)
+cciV   = ta.cci(hlc3, 20)
+[bbM, bbU, bbL] = ta.bb(close, 20, 2.0)
+pctB   = (bbU - bbL) != 0 ? (close - bbL) / (bbU - bbL) : 0.5
+bwV    = bbM != 0 ? (bbU - bbL) / bbM : 0.0
+
+obvV    = ta.obv
+obvEma  = ta.ema(obvV, 20)
+avgVol  = ta.sma(volume, 20)
+mfiV    = ta.mfi(hlc3, 14)
+mfm     = high == low ? 0.0 : ((close - low) - (high - close)) / (high - low)
+sumVol  = math.sum(volume, 20)
+cmfV    = sumVol == 0 ? 0.0 : math.sum(mfm * volume, 20) / sumVol
+vwapV   = sumVol == 0 ? close : math.sum(hlc3 * volume, 20) / sumVol
+
+// Swing support / resistance (pivots confirmed after 5 bars, expire after 120 bars)
+ph = ta.pivothigh(high, 5, 5)
+pl = ta.pivotlow(low, 5, 5)
+var float res = na
+var float sup = na
+var int resBar = na
+var int supBar = na
+if not na(ph)
+    res := ph
+    resBar := bar_index
+if not na(pl)
+    sup := pl
+    supBar := bar_index
+if not na(resBar) and bar_index - resBar > 120
+    res := na
+if not na(supBar) and bar_index - supBar > 120
+    sup := na
+
+donHi = ta.highest(high, 55)[1]
+donLo = ta.lowest(low, 55)[1]
+
+// ------------------------------- Category signals ----------------------------
+// Trend
+t1 = th((close / sma50 - 1) / 0.06)
+t2 = th((sma50 / sma200 - 1) / 0.08)
+t3 = th((ema12 / ema26 - 1) / 0.03)
+t4 = th((close / wma20 - 1) / 0.04)
+t5 = math.sign(diP - diM) * clip(adxV / 40, 0, 1)
+cloudPos = close > cloudTop ? 1.0 : close < cloudBot ? -1.0 : 0.0
+t6 = 0.7 * cloudPos + 0.3 * math.sign(tenkan - kijun)
+t7 = stDir < 0 ? 1.0 : -1.0
+t8 = close > sarV ? 1.0 : -1.0
+cTrend = (nz(t1) + nz(t2) + nz(t3) + nz(t4) + nz(t5) + nz(t6) + nz(t7) + nz(t8)) / 8.0
+
+// Momentum
+m1 = atrV > 0 ? th(macdH / (0.5 * atrV)) : 0.0
+m2 = th(rocV / 12)
+m3 = clip((rsiV - 50) / 20)
+cMom = (nz(m1) + nz(m2) + nz(m3)) / 3.0
+
+// Mean reversion (contrarian)
+r1 = contrarian(rsiV, 30, 70)
+r2 = contrarian(stK, 20, 80)
+r3 = contrarian(wprV, -80, -20)
+r4 = contrarian(cciV, -100, 100)
+r5 = contrarian(pctB, 0.05, 0.95)
+cRev = (nz(r1) + nz(r2) + nz(r3) + nz(r4) + nz(r5)) / 5.0
+
+// Volume / money flow
+v1 = avgVol > 0 ? th((obvV - obvEma) / (3 * avgVol)) : 0.0
+v2 = clip(cmfV * 4)
+v3 = clip((mfiV - 50) / 30)
+v4 = th((close / vwapV - 1) / 0.04)
+cVol = (nz(v1) + nz(v2) + nz(v3) + nz(v4)) / 4.0
+
+// Structure (swing S/R position + Donchian breakout)
+rng = res - sup
+s1 = (na(res) or na(sup)) ? 0.0 : close > res ? 0.8 : close < sup ? -0.8 : (rng > 0 ? clip(0.6 * (1 - 2 * (close - sup) / rng), -0.6, 0.6) : 0.0)
+dRaw = close > donHi ? 1.0 : close < donLo ? -1.0 : 0.0
+s2 = ta.ema(dRaw, 5)
+cStruct = (s1 + nz(s2)) / 2.0
+
+// ------------------------------- Regime detection ----------------------------
+atrPct  = atrV / close
+atrRank = ta.percentrank(atrPct, 500)
+ret1    = math.log(close / close[1])
+rv20    = ta.stdev(ret1, 20) * math.sqrt(250)
+volRank = ta.percentrank(rv20, 500)
+ddV     = close / ta.highest(close, 250) - 1
+ret5    = close / close[5] - 1
+bwRank  = ta.percentrank(bwV, 250)
+
+// Hurst approximation via variance scaling: Var(q-day return) ~ q^(2H)
+retQ  = math.log(close / close[10])
+varQ  = ta.variance(retQ, 120)
+var1  = ta.variance(ret1, 120)
+hurst = (var1 > 0 and varQ > 0) ? math.max(0.0, math.min(1.0, 0.5 * math.log(varQ / var1) / math.log(10))) : na
+hv    = nz(hurst, 0.5)
+
+isCrisis = (volRank >= 95 and (ddV <= -0.25 or ret5 <= -0.12)) or ret5 <= -0.18
+isVol    = volRank > 85 or atrRank > 85
+isTrend  = adxV >= 25 or (adxV >= 20 and hv > 0.55)
+regime   = isCrisis ? 3 : isVol ? 2 : isTrend ? 0 : 1   // 0 trend, 1 range, 2 volatile, 3 crisis
+sideways = adxV < 18 and bwRank < 35
+squeeze  = bwRank < 10
+
+wT = regime == 0 ? 0.35 : regime == 1 ? 0.10 : regime == 2 ? 0.20 : 0.30
+wM = regime == 0 ? 0.25 : regime == 1 ? 0.10 : regime == 2 ? 0.15 : 0.10
+wR = regime == 0 ? 0.05 : regime == 1 ? 0.40 : regime == 2 ? 0.15 : 0.10
+wV = regime == 0 ? 0.15 : regime == 1 ? 0.15 : regime == 2 ? 0.20 : 0.20
+wS = regime == 0 ? 0.20 : regime == 1 ? 0.25 : regime == 2 ? 0.30 : 0.30
+dampen   = regime == 2 ? 0.70 : regime == 3 ? 0.50 : 1.0
+stopMult = regime == 0 ? 2.0 : regime == 1 ? 1.5 : regime == 2 ? 2.5 : 3.0
+
+clarity = regime == 0 ? clip((adxV - 18) / 20, 0.3, 1.0) : regime == 1 ? clip((25 - adxV) / 12, 0.3, 1.0) : regime == 2 ? clip((math.max(volRank, atrRank) / 100 - 0.7) / 0.3, 0.3, 1.0) : 0.5
+
+// ------------------------------- Liquidity -----------------------------------
+medVal = ta.median(close * volume, 60)
+lf = math.max(0.5, math.min(1.0, 0.5 + 0.5 * nz(medVal) / liqFull))
+illiquid = nz(medVal) < liqFull / 3
+
+// ------------------------------- Score / signal ------------------------------
+rawS  = wT * cTrend + wM * cMom + wR * cRev + wV * cVol + wS * cStruct
+rawS := rawS * dampen * (0.6 + 0.4 * lf)
+score = ta.ema(clip(50 + 50 * rawS, 0, 100), smoothLen)
+
+buyLim = regime == 3 ? crisisBuyTh : buyTh
+var int sigState = 0
+if score >= buyLim
+    sigState := 1
+else if score <= sellTh
+    sigState := -1
+else if sigState == 1 and score < buyLim - hyst
+    sigState := 0
+else if sigState == -1 and score > sellTh + hyst
+    sigState := 0
+sig    = sigState
+
+dirS   = math.sign(rawS)
+agree  = (math.sign(cTrend) == dirS ? wT : 0) + (math.sign(cMom) == dirS ? wM : 0) + (math.sign(cRev) == dirS ? wR : 0) + (math.sign(cVol) == dirS ? wV : 0) + (math.sign(cStruct) == dirS ? wS : 0)
+conv   = sig != 0 ? math.min(math.abs(rawS) * 2, 1.0) : 1 - math.min(math.abs(rawS) * 2, 1.0)
+conf   = 100 * clip(0.45 * agree + 0.30 * conv + 0.25 * clarity, 0, 1) * lf
+
+// ------------------------------- Trade plan ----------------------------------
+mult = stopMult * (illiquid ? 1.2 : 1.0)
+isSell = sig == -1
+stopL  = close - mult * atrV
+srStop = na(sup) ? na : sup - 0.25 * atrV
+stopLong = (not na(srStop) and srStop > stopL and srStop < close - 0.75 * atrV) ? srStop : stopL
+stopPx = isSell ? close + mult * atrV : stopLong
+riskPx = math.abs(close - stopPx)
+t1Long = (not na(res) and res - close >= 1.2 * riskPx) ? res : close + 1.5 * riskPx
+t1Px   = isSell ? close - 1.5 * riskPx : t1Long
+t2Px   = isSell ? close - 3.0 * riskPx : close + 3.0 * riskPx
+rrV    = riskPx > 0 ? math.abs(t1Px - close) / riskPx : na
+
+// ------------------------------- Plots ---------------------------------------
+buyNew  = sig == 1 and nz(sig[1]) != 1
+sellNew = sig == -1 and nz(sig[1]) != -1
+
+plot(showSR ? res : na, "Resistance (swing)", color=color.new(color.red, 55), style=plot.style_stepline)
+plot(showSR ? sup : na, "Support (swing)", color=color.new(color.green, 55), style=plot.style_stepline)
+plot(sma50, "SMA50", color=color.new(color.orange, 40))
+plot(sma200, "SMA200", color=color.new(color.blue, 40))
+
+plotshape(showLabels and buyNew, "BUY", shape.labelup, location.belowbar, color.new(color.green, 0), text="BUY", textcolor=color.white, size=size.small)
+plotshape(showLabels and sellNew, "SELL", shape.labeldown, location.abovebar, color.new(color.red, 0), text="SELL", textcolor=color.white, size=size.small)
+
+bgcolor(showBg ? (regime == 0 ? color.new(color.green, 94) : regime == 1 ? color.new(color.gray, 94) : regime == 2 ? color.new(color.orange, 92) : color.new(color.red, 88)) : na)
+
+var line lnStop = na
+var line lnT1 = na
+var line lnT2 = na
+if barstate.islast and showLevels
+    line.delete(lnStop)
+    line.delete(lnT1)
+    line.delete(lnT2)
+    lnStop := line.new(bar_index - 15, stopPx, bar_index + 8, stopPx, color=color.red, style=line.style_dashed, width=1)
+    lnT1 := line.new(bar_index - 15, t1Px, bar_index + 8, t1Px, color=color.green, style=line.style_dashed, width=1)
+    lnT2 := line.new(bar_index - 15, t2Px, bar_index + 8, t2Px, color=color.teal, style=line.style_dashed, width=1)
+
+// ------------------------------- Info table ----------------------------------
+var table tbl = table.new(position.top_right, 2, 12, border_width=1, frame_color=color.gray, frame_width=1)
+if barstate.islast and showTable
+    regName = regime == 0 ? "TRENDING" : regime == 1 ? "RANGING" : regime == 2 ? "VOLATILE" : "CRISIS"
+    sigTxt  = sig == 1 ? (score >= 75 ? "STRONG BUY" : "BUY") : sig == -1 ? (score <= 25 ? "STRONG SELL" : "SELL/EXIT") : "HOLD"
+    sigCol  = sig == 1 ? color.green : sig == -1 ? color.red : color.gray
+    bgT = color.new(color.black, 20)
+    table.cell(tbl, 0, 0, "Signal", text_color=color.white, bgcolor=bgT)
+    table.cell(tbl, 1, 0, sigTxt, text_color=color.white, bgcolor=sigCol)
+    table.cell(tbl, 0, 1, "Score", text_color=color.white, bgcolor=bgT)
+    table.cell(tbl, 1, 1, str.tostring(score, "#.0") + " / 100", text_color=color.white, bgcolor=bgT)
+    table.cell(tbl, 0, 2, "Confidence", text_color=color.white, bgcolor=bgT)
+    table.cell(tbl, 1, 2, str.tostring(conf, "#") + "%", text_color=color.white, bgcolor=bgT)
+    table.cell(tbl, 0, 3, "Regime", text_color=color.white, bgcolor=bgT)
+    table.cell(tbl, 1, 3, regName + (sideways ? " (sideways)" : "") + (squeeze ? " [squeeze]" : ""), text_color=color.white, bgcolor=bgT)
+    table.cell(tbl, 0, 4, "ADX / Hurst", text_color=color.white, bgcolor=bgT)
+    table.cell(tbl, 1, 4, str.tostring(adxV, "#.0") + " / " + str.tostring(hv, "#.00"), text_color=color.white, bgcolor=bgT)
+    table.cell(tbl, 0, 5, "Vol rank / DD", text_color=color.white, bgcolor=bgT)
+    table.cell(tbl, 1, 5, str.tostring(volRank, "#") + "% / " + str.tostring(ddV * 100, "#") + "%", text_color=color.white, bgcolor=bgT)
+    table.cell(tbl, 0, 6, "Categories T/M/R/V/S", text_color=color.white, bgcolor=bgT)
+    table.cell(tbl, 1, 6, str.tostring(cTrend, "#.0#") + " / " + str.tostring(cMom, "#.0#") + " / " + str.tostring(cRev, "#.0#") + " / " + str.tostring(cVol, "#.0#") + " / " + str.tostring(cStruct, "#.0#"), text_color=color.white, bgcolor=bgT)
+    table.cell(tbl, 0, 7, "Weights T/M/R/V/S", text_color=color.white, bgcolor=bgT)
+    table.cell(tbl, 1, 7, str.tostring(wT * 100, "#") + " / " + str.tostring(wM * 100, "#") + " / " + str.tostring(wR * 100, "#") + " / " + str.tostring(wV * 100, "#") + " / " + str.tostring(wS * 100, "#"), text_color=color.white, bgcolor=bgT)
+    table.cell(tbl, 0, 8, isSell ? "Invalidation" : "Stop", text_color=color.white, bgcolor=bgT)
+    table.cell(tbl, 1, 8, str.tostring(stopPx, format.mintick), text_color=color.white, bgcolor=bgT)
+    table.cell(tbl, 0, 9, "Target 1 / 2", text_color=color.white, bgcolor=bgT)
+    table.cell(tbl, 1, 9, str.tostring(t1Px, format.mintick) + " / " + str.tostring(t2Px, format.mintick), text_color=color.white, bgcolor=bgT)
+    table.cell(tbl, 0, 10, "R:R (T1)", text_color=color.white, bgcolor=bgT)
+    table.cell(tbl, 1, 10, str.tostring(rrV, "#.00"), text_color=color.white, bgcolor=bgT)
+    table.cell(tbl, 0, 11, "Liquidity", text_color=color.white, bgcolor=bgT)
+    table.cell(tbl, 1, 11, illiquid ? "LOW - be careful" : "OK", text_color=color.white, bgcolor=illiquid ? color.new(color.red, 30) : bgT)
+
+// ------------------------------- Alerts --------------------------------------
+alertcondition(buyNew, "EGX-AE Buy", "EGX Adaptive Engine: BUY signal on {{ticker}}")
+alertcondition(sellNew, "EGX-AE Sell", "EGX Adaptive Engine: SELL/EXIT signal on {{ticker}}")

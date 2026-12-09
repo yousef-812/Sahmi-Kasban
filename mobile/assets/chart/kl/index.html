@@ -13,8 +13,30 @@
   .bar button { flex:0 0 auto; background:var(--btn); color:var(--fg); border:1px solid var(--grid); border-radius:14px; padding:5px 11px; font:12px sans-serif; }
   .bar button.on { background:var(--acc); border-color:var(--acc); color:#fff; }
   .bar .sep { flex:0 0 1px; background:var(--grid); margin:2px 2px; }
-  #chart { flex:1 1 auto; min-height:0; }
+  #chartwrap { flex:1 1 auto; min-height:0; position:relative; }
+  #chart { position:absolute; inset:0; }
   #attr { position:fixed; left:8px; bottom:3px; font:10px sans-serif; opacity:.5; pointer-events:none; }
+  /* EGX Adaptive Engine panel (top-right, collapsed to one chip by default) */
+  #ae { position:absolute; top:6px; right:6px; z-index:9; width:196px; direction:rtl;
+        background:rgba(16,20,24,.93); border:1px solid #2a323d; border-radius:9px;
+        color:#d1d4dc; font:9.5px/1.5 sans-serif; box-shadow:0 2px 8px rgba(0,0,0,.35); }
+  body.light #ae { background:rgba(255,255,255,.96); border-color:#dbe2ea; color:#222; box-shadow:0 2px 8px rgba(0,0,0,.12); }
+  #ae.hide { display:none; }
+  .ae-h { display:flex; align-items:center; gap:6px; padding:3px 7px; cursor:pointer; white-space:nowrap; }
+  .ae-sig { font-weight:700; padding:0 6px; border-radius:8px; color:#fff; background:#6b7280; }
+  .ae-sig.buy { background:#2fa87b; }
+  .ae-sig.sell { background:#e0524a; }
+  .ae-sc { font-weight:700; }
+  .ae-reg { opacity:.75; }
+  .ae-caret { opacity:.6; }
+  .ae-b { display:none; padding:1px 7px 5px; }
+  #ae.open .ae-b { display:block; }
+  .ae .row { display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
+  .ae .row span { opacity:.65; flex:0 0 auto; }
+  .ae .row b { direction:ltr; unicode-bidi:isolate; font-weight:600; text-align:left; }
+  .ae .sep-row { height:1px; background:#2a323d; margin:3px 0; }
+  body.light .ae .sep-row { background:#e6ebf1; }
+  .ae-note { opacity:.55; font-size:9px; padding-top:2px; }
 </style>
 </head>
 <body>
@@ -22,10 +44,22 @@
   <div class="bar" id="periods"></div>
   <div class="bar" id="inds"></div>
   <div class="bar" id="tools"></div>
-  <div id="chart"></div>
+  <div id="chartwrap">
+    <div id="chart"></div>
+    <div id="ae" class="ae hide">
+      <div class="ae-h" id="ae-h">
+        <span class="ae-sig" id="ae-sig">—</span>
+        <span class="ae-sc" id="ae-sc"></span>
+        <span class="ae-reg" id="ae-reg"></span>
+        <span class="ae-caret" id="ae-caret">▾</span>
+      </div>
+      <div class="ae-b" id="ae-b"></div>
+    </div>
+  </div>
 </div>
 <div id="attr">KLineChart (Apache-2.0)</div>
 <script src="klinecharts.min.js"></script>
+<script src="egx_engine.js"></script>
 <script>
 (function () {
   'use strict';
@@ -52,6 +86,44 @@
         styles: { style: 'stroke_fill', color: 'rgba(47,168,123,0.18)', borderColor: '#2fa87b', borderSize: 1 } }];
     }
   });
+  // ---- EGX Adaptive Engine: chart overlays ---------------------------------
+  klinecharts.registerOverlay({
+    name: 'sahmiAELevel', totalStep: 2, lock: true,
+    createPointFigures: function (p) {
+      var c = p.coordinates, d = p.overlay.extendData || {};
+      if (c.length < 2) return [];
+      var col = d.color || '#888888';
+      return [
+        { type: 'line', ignoreEvent: true,
+          attrs: { coordinates: [{ x: c[0].x, y: c[0].y }, { x: c[1].x, y: c[1].y }] },
+          styles: { style: 'dashed', dashedValue: [3, 3], color: col, size: 1 } },
+        { type: 'text', ignoreEvent: true,
+          attrs: { x: c[1].x - 4, y: c[0].y, text: d.label || '', align: 'right', baseline: 'middle' },
+          styles: { color: col, size: 9, backgroundColor: 'rgba(16,20,24,.82)', paddingLeft: 3, paddingRight: 3, paddingTop: 1, paddingBottom: 1 } }
+      ];
+    }
+  });
+  klinecharts.registerOverlay({
+    name: 'sahmiAEMark', totalStep: 1, lock: true,
+    createPointFigures: function (p) {
+      var c = p.coordinates, d = p.overlay.extendData || {};
+      if (!c.length) return [];
+      var up = d.up !== false, col = d.color || '#2fa87b';
+      var tipY = up ? c[0].y + 4 : c[0].y - 4;
+      var baseY = up ? c[0].y + 11 : c[0].y - 11;
+      return [
+        { type: 'polygon', ignoreEvent: true,
+          attrs: { coordinates: up
+            ? [{ x: c[0].x, y: tipY }, { x: c[0].x - 4, y: baseY }, { x: c[0].x + 4, y: baseY }]
+            : [{ x: c[0].x, y: tipY }, { x: c[0].x - 4, y: baseY }, { x: c[0].x + 4, y: baseY }] },
+          styles: { style: 'fill', color: col } },
+        { type: 'text', ignoreEvent: true,
+          attrs: { x: c[0].x, y: up ? baseY + 2 : baseY - 2, text: d.text || '', align: 'center', baseline: up ? 'top' : 'bottom' },
+          styles: { color: '#ffffff', size: 9, backgroundColor: col, paddingLeft: 3, paddingRight: 3, paddingTop: 1, paddingBottom: 1 } }
+      ];
+    }
+  });
+
   var pending = {}, nextId = 1, chart = null, pushBar = null;
   var state = { ticker: 'COMI', period: PERIODS[4], subPanes: {}, mainOn: {}, last: null };
 
@@ -76,6 +148,130 @@
   function toggleDefault(name) {
     var bs = document.querySelectorAll('#inds button');
     for (var i = 0; i < bs.length; i++) { if (bs[i].dataset.k === name) { bs[i].click(); return; } }
+  }
+
+  // ---- EGX Adaptive Engine: data, panel, levels -----------------------------
+  var ae = { on: true, bars: null, res: null, timer: null };
+
+  function fmt(x, d) { return (x === null || x === undefined || !isFinite(x)) ? '—' : Number(x).toFixed(d === undefined ? 2 : d); }
+
+  function aeLoad() {
+    if (!window.EGXAE) return;
+    request('candles', { ticker: state.ticker, interval: '1d' }).then(function (d) {
+      var bars = (d.candles || []).map(function (c) {
+        return { timestamp: c.time * 1000, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume || 0 };
+      }).sort(function (a, b) { return a.timestamp - b.timestamp; });
+      ae.bars = bars;
+      aeRun();
+    }, function () {});
+  }
+
+  function aeRun() {
+    if (!ae.on || !ae.bars || !ae.bars.length || !window.EGXAE) return;
+    var res = null;
+    try { res = window.EGXAE.analyze(ae.bars); } catch (e) { res = null; }
+    if (!res || !res.ok) return;
+    ae.res = res;
+    aePanel(res);
+    aeDraw(res);
+  }
+
+  function aeSchedule() {
+    if (!ae.on || ae.timer) return;
+    ae.timer = setTimeout(function () { ae.timer = null; aeRun(); }, 4000);
+  }
+
+  function aePanel(r) {
+    var el = document.getElementById('ae');
+    if (!el) return;
+    if (!ae.on) { el.classList.add('hide'); return; }
+    el.classList.remove('hide');
+    var sig = document.getElementById('ae-sig');
+    sig.textContent = r.sigAr;
+    sig.className = 'ae-sig ' + (r.sig === 1 ? 'buy' : r.sig === -1 ? 'sell' : '');
+    document.getElementById('ae-sc').textContent = fmt(r.score, 0) + '/100';
+    document.getElementById('ae-reg').textContent = r.regime.ar + (r.regime.squeeze ? ' · انضغاط' : '');
+    var c = r.cats, w = r.weights, l = r.levels;
+    var rows = [
+      ['التقييم', fmt(r.score, 1) + ' / 100'],
+      ['الثقة', fmt(r.conf, 0) + '%'],
+      ['حالة السوق', r.regime.ar],
+      ['ADX / هيرست', fmt(r.adx, 1) + ' / ' + fmt(r.hurst, 2)],
+      ['رتبة التقلب / التراجع', fmt(r.volRank, 0) + '% / ' + fmt(r.dd * 100, 0) + '%'],
+      ['__sep__'],
+      ['الفئات ت، ز، ا، س، ه', fmt(c.trend, 2) + ' / ' + fmt(c.mom, 2) + ' / ' + fmt(c.rev, 2) + ' / ' + fmt(c.vol, 2) + ' / ' + fmt(c.struct, 2)],
+      ['الأوزان', fmt(w.t * 100, 0) + ' / ' + fmt(w.m * 100, 0) + ' / ' + fmt(w.r * 100, 0) + ' / ' + fmt(w.v * 100, 0) + ' / ' + fmt(w.s * 100, 0)],
+      ['__sep__'],
+      [r.sig === -1 ? 'إبطال' : 'وقف', fmt(l.stop, 2)],
+      ['الأهداف', fmt(l.t1, 2) + ' / ' + fmt(l.t2, 2)],
+      ['عائد/مخاطرة', fmt(l.rr, 2)],
+      ['السيولة', l.illiquid ? 'ضعيفة' : 'جيدة']
+    ];
+    var html = '';
+    rows.forEach(function (row) {
+      if (row[0] === '__sep__') { html += '<div class="sep-row"></div>'; return; }
+      html += '<div class="row"><span>' + row[0] + '</span><b>' + row[1] + '</b></div>';
+    });
+    html += '<div class="ae-note">EGX-AE · فريم يومي</div>';
+    document.getElementById('ae-b').innerHTML = html;
+  }
+
+  function aeDraw(r) {
+    if (!chart || !ae.bars || !ae.bars.length) return;
+    var list = chart.getDataList() || [];
+    if (!list.length) return;
+    chart.removeOverlay({ name: 'sahmiAELevel' });
+    chart.removeOverlay({ name: 'sahmiAEMark' });
+    var vr = chart.getVisibleRange ? (chart.getVisibleRange() || {}) : {};
+    var from = typeof vr.from === 'number' ? vr.from : Math.max(0, list.length - 120);
+    var to = typeof vr.to === 'number' ? vr.to : list.length - 1;
+    var hi = -Infinity, lo = Infinity;
+    for (var i = Math.max(0, from); i <= Math.min(to, list.length - 1); i++) {
+      if (list[i].high > hi) hi = list[i].high;
+      if (list[i].low < lo) lo = list[i].low;
+    }
+    var lastTs = list[list.length - 1].timestamp;
+    var startTs = list[Math.max(0, list.length - 60)].timestamp;
+    function level(price, label, color, hideLabel) {
+      if (!(price > 0)) return;
+      var inside = price >= lo && price <= hi;
+      chart.createOverlay({
+        name: 'sahmiAELevel', lock: true,
+        points: [{ timestamp: startTs, value: price }, { timestamp: lastTs, value: price }],
+        extendData: { label: (inside && !hideLabel) ? (label + ' ' + fmt(price, 2)) : '', color: color }
+      });
+    }
+    var near = function (a, b) { return b > 0 && a > 0 && Math.abs(a - b) / b < 0.006; };
+    level(r.levels.stop, 'وقف', '#e0524a', false);
+    level(r.levels.t1, 'هدف1', '#2fa87b', false);
+    level(r.levels.t2, 'هدف2', '#2ab5a0', false);
+    if (state.period.api === '1d') {
+      if (r.levels.res) {
+        level(r.levels.res, 'مقاومة', '#c0564f',
+          near(r.levels.res, r.levels.t1) || near(r.levels.res, r.levels.t2) || near(r.levels.res, r.levels.stop));
+      }
+      if (r.levels.sup) {
+        level(r.levels.sup, 'دعم', '#3f9e6f', near(r.levels.sup, r.levels.stop) || near(r.levels.sup, r.levels.t1));
+      }
+      r.marks.slice(-8).forEach(function (m) {
+        var b = ae.bars[m.index];
+        if (!b) return;
+        chart.createOverlay({
+          name: 'sahmiAEMark', lock: true,
+          points: [{ timestamp: b.timestamp, value: m.type === 'buy' ? b.low : b.high }],
+          extendData: { text: m.type === 'buy' ? 'شراء' : 'بيع', up: m.type === 'buy', color: m.type === 'buy' ? '#2fa87b' : '#e0524a' }
+        });
+      });
+    }
+  }
+
+  function aeToggle(forceOn) {
+    ae.on = (forceOn === undefined) ? !ae.on : !!forceOn;
+    var el = document.getElementById('ae');
+    var b = document.getElementById('ae-btn');
+    if (b) { if (ae.on) b.classList.add('on'); else b.classList.remove('on'); }
+    if (!ae.on) { if (el) el.classList.add('hide'); return; }
+    if (!ae.bars) aeLoad(); else aeRun();
   }
 
   function buildUi() {
@@ -106,6 +302,12 @@
     TOOLS.forEach(function (t) { btn(tb, t[1], function () { chart.createOverlay({ name: t[0], mode: 'weak_magnet' }); }); });
     sep(tb);
     btn(tb, 'مسح الرسم', function () { chart.removeOverlay(); });
+    sep(tb);
+    var aeb = btn(tb, 'محرك EGX', function () { aeToggle(); }, 'AE');
+    aeb.id = 'ae-btn';
+    if (ae.on) aeb.classList.add('on');
+    var head = document.getElementById('ae-h');
+    if (head) head.onclick = function () { document.getElementById('ae').classList.toggle('open'); };
   }
 
   window.sahmiStart = function (ticker, theme) {
@@ -137,6 +339,7 @@
           }).sort(function (a, b) { return a.timestamp - b.timestamp; });
           state.last = bars.length ? bars[bars.length - 1] : null;
           params.callback(bars, false);
+          if (ae.res) aeDraw(ae.res);
         }, function () { params.callback([], false); });
       },
       subscribeBar: function (params) { pushBar = params.callback; },
@@ -145,11 +348,28 @@
     chart.setSymbol({ ticker: state.ticker, pricePrecision: 2, volumePrecision: 0 });
     chart.setPeriod({ type: state.period.type, span: state.period.span });
     toggleDefault('MA'); toggleDefault('VOL');
+    aeLoad();
     post({ id: 0, type: 'ready' });
   };
 
+  function aeTick(price, unixSeconds) {
+    if (!ae.on || !ae.bars || !ae.bars.length || !(price > 0)) return;
+    var day = 86400000;
+    var nowMs = (unixSeconds || Date.now() / 1000) * 1000;
+    var b = ae.bars[ae.bars.length - 1];
+    if (Math.floor(nowMs / day) > Math.floor(b.timestamp / day)) {
+      ae.bars.push({ timestamp: Math.floor(nowMs / day) * day, open: price, high: price, low: price, close: price, volume: 0 });
+    } else {
+      b.close = price;
+      if (price > b.high) b.high = price;
+      if (price < b.low) b.low = price;
+    }
+    aeSchedule();
+  }
+
   // Live price from Flutter: update (or roll) the last bar.
   window.sahmiTick = function (price, unixSeconds, dayVolume) {
+    aeTick(price, unixSeconds);
     if (!pushBar || !(price > 0)) return;
     var nowMs = (unixSeconds || Date.now() / 1000) * 1000;
     var step = { minute: 60000, day: 86400000 }[state.period.type] * state.period.span;
