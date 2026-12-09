@@ -199,8 +199,11 @@
       ['ADX / هيرست', fmt(r.adx, 1) + ' / ' + fmt(r.hurst, 2)],
       ['رتبة التقلب / التراجع', fmt(r.volRank, 0) + '% / ' + fmt(r.dd * 100, 0) + '%'],
       ['__sep__'],
-      ['الفئات ت، ز، ا، س، ه', fmt(c.trend, 2) + ' / ' + fmt(c.mom, 2) + ' / ' + fmt(c.rev, 2) + ' / ' + fmt(c.vol, 2) + ' / ' + fmt(c.struct, 2)],
-      ['الأوزان', fmt(w.t * 100, 0) + ' / ' + fmt(w.m * 100, 0) + ' / ' + fmt(w.r * 100, 0) + ' / ' + fmt(w.v * 100, 0) + ' / ' + fmt(w.s * 100, 0)],
+      ['اتجاه', fmt(c.trend, 2) + '  ·  ' + fmt(w.t * 100, 0) + '%'],
+      ['زخم', fmt(c.mom, 2) + '  ·  ' + fmt(w.m * 100, 0) + '%'],
+      ['ارتداد', fmt(c.rev, 2) + '  ·  ' + fmt(w.r * 100, 0) + '%'],
+      ['حجم', fmt(c.vol, 2) + '  ·  ' + fmt(w.v * 100, 0) + '%'],
+      ['هيكل', fmt(c.struct, 2) + '  ·  ' + fmt(w.s * 100, 0) + '%'],
       ['__sep__'],
       [r.sig === -1 ? 'إبطال' : 'وقف', fmt(l.stop, 2)],
       ['الأهداف', fmt(l.t1, 2) + ' / ' + fmt(l.t2, 2)],
@@ -212,7 +215,7 @@
       if (row[0] === '__sep__') { html += '<div class="sep-row"></div>'; return; }
       html += '<div class="row"><span>' + row[0] + '</span><b>' + row[1] + '</b></div>';
     });
-    html += '<div class="ae-note">EGX-AE · فريم يومي</div>';
+    html += '<div class="ae-note">EGX-AE · فريم يومي · القيمة ثم وزنها</div>';
     document.getElementById('ae-b').innerHTML = html;
   }
 
