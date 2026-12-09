@@ -552,8 +552,36 @@ def _parse_scanner_quotes(payload: object) -> dict[str, MarketQuote]:
     return quotes
 
 
+_BOUNDS_CACHE_TTL = timedelta(hours=3)
+
+_daily_bounds_cache_key: str | None = None
+_daily_bounds_cache_at: datetime | None = None
+_daily_bounds_cache: dict[str, tuple[float | None, float | None]] | None = None
+
+
 def _cached_daily_bounds(db: Session) -> dict[str, tuple[float | None, float | None]]:
-    cutoff = datetime.now(UTC) - timedelta(days=366)
+    """52-week high/low per ticker, recomputed at most every few hours per EGX day.
+
+    Daily candles cannot change intraday, but this used to scan the whole
+    market_data_snapshots table (every ticker, full candle payload) and re-parse
+    every candle in Python on each quote refresh, every few seconds, blocking the
+    event loop. The result is now memoized per market-local date with a short TTL
+    so the post-close scan is picked up the same evening. Callers must treat the
+    returned mapping as read-only.
+    """
+    global _daily_bounds_cache, _daily_bounds_cache_at, _daily_bounds_cache_key
+
+    now = datetime.now(UTC)
+    cache_key = market_status()["date"]
+    if (
+        _daily_bounds_cache is not None
+        and _daily_bounds_cache_key == cache_key
+        and _daily_bounds_cache_at is not None
+        and now - _daily_bounds_cache_at < _BOUNDS_CACHE_TTL
+    ):
+        return _daily_bounds_cache
+
+    cutoff = now - timedelta(days=366)
     rows = db.scalars(select(MarketDataSnapshot).where(MarketDataSnapshot.interval == "1d")).all()
     bounds: dict[str, tuple[float | None, float | None]] = {}
     for row in rows:
@@ -581,6 +609,9 @@ def _cached_daily_bounds(db: Session) -> dict[str, tuple[float | None, float | N
                 low = candle_low if low is None else min(low, candle_low)
         if high is not None or low is not None:
             bounds[row.ticker] = (high, low)
+    _daily_bounds_cache_key = cache_key
+    _daily_bounds_cache_at = now
+    _daily_bounds_cache = bounds
     return bounds
 
 
